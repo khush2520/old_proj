@@ -1,0 +1,78 @@
+<!doctype html><html><head><meta charset="utf-8">
+<title>GateKeeper &middot; discount</title><style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#2a2f3a;--fg:#e6e8eb;--dim:#9aa3af;
+--ok:#3fb950;--bad:#f85149;--warn:#d29922;--accent:#58a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
+font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;padding:32px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:13px;text-transform:uppercase;
+letter-spacing:.08em;color:var(--dim);margin:28px 0 8px;font-weight:600}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px}
+.dim{color:var(--dim)}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 10px;
+border-bottom:1px solid var(--line);vertical-align:top;font-size:13px}
+th{color:var(--dim);font-weight:500;font-size:11px;text-transform:uppercase}
+tr:last-child td{border-bottom:0}.num{color:var(--accent)}
+.tag{display:inline-block;padding:1px 7px;border-radius:99px;font-size:11px;
+border:1px solid var(--line)}.tag.ok{border-color:var(--ok)}.tag.bad{border-color:var(--bad)}
+pre{background:#0b0d11;border:1px solid var(--line);border-radius:6px;padding:12px;
+overflow-x:auto;font-size:12px;margin:6px 0}
+.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;min-width:90px}
+.bar>i{display:block;height:100%;background:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.kv{font-size:12px}.kv b{color:var(--dim);font-weight:500}
+</style></head><body>
+<h1>GateKeeper <span class="dim">/ discount</span>
+    <span class="tag">build</span></h1>
+<p class="dim"></p>
+
+<div class="grid">
+  <div class="panel"><div class="kv"><b>verdict</b></div>
+    <div class="ok" style="font-size:18px">closed</div></div>
+  <div class="panel"><div class="kv"><b>failure</b></div>
+    <div class="bad">ModuleNotFoundError</div>
+    <div class="dim" style="font-size:12px">No module named &#x27;discount&#x27;</div></div>
+  <div class="panel"><div class="kv"><b>declared claim</b></div>
+    <div>the discounted total is never negative</div></div>
+  <div class="panel"><div class="kv"><b>open claims at close</b></div>
+    <div class="warn">5</div></div>
+</div>
+
+
+<h2>build task &mdash; the spec existed, the feature did not</h2>
+<div class="panel dim">No attribution: this run exercises the other half of the
+harness. The spec was written by the harness; the agent had to declare a claim
+before its first write.</div>
+
+<h2>claims declared by the agent</h2>
+<div class="panel"><table>
+<tr><th>kind</th><th>claim</th><th>anchor</th><th>falsifier</th></tr><tr><td>invariant</td><td>the discounted total is never negative</td><td><code>discount.apply_discount</code></td><td></td></tr></table></div>
+
+<h2>harness gates</h2>
+<div class="panel"><ul><li class='warn'><b>discount.py</b> &mdash; no claim declared for this subtask</li></ul></div>
+
+<h2>agent transcript &mdash; the model only acted inside BUILD</h2>
+<div class="panel"><table>
+<tr><th>#</th><th>call</th><th>status</th><th>observation</th></tr>
+
+        <tr><td class="dim">0</td>
+            <td><b>write_file</b> <span class="dim">{&quot;path&quot;: &quot;discount.py&quot;, &quot;content&quot;: &quot;def apply_discount(cart, percent):\n    return cart.total()\n&quot;}</span></td>
+            <td class="bad">BLOCKED</td>
+            <td><pre>BLOCKED BY HARNESS: no claim declared for this subtask. Call declare_claim first. The harness does not accept unverified edits: state the assumption or contract this change relies on.</pre></td></tr>
+        <tr><td class="dim">1</td>
+            <td><b>declare_claim</b> <span class="dim">{&quot;text&quot;: &quot;the discounted total is never negative&quot;, &quot;kind&quot;: &quot;invariant&quot;, &quot;anchor&quot;: &quot;discount.apply_discount&quot;, &quot;falsifier&quot;: null}</span></td>
+            <td class="ok">ok</td>
+            <td><pre>claim recorded: the discounted total is never negative</pre></td></tr>
+        <tr><td class="dim">2</td>
+            <td><b>write_file</b> <span class="dim">{&quot;path&quot;: &quot;discount.py&quot;, &quot;content&quot;: &quot;\&quot;\&quot;\&quot;Percentage discount applied to a cart total.\&quot;\&quot;\&quot;\n\n\ndef apply_discount(cart, percent):\n    # @invariant discounte</span></td>
+            <td class="ok">ok</td>
+            <td><pre>wrote discount.py (226 bytes)</pre></td></tr>
+        <tr><td class="dim">3</td>
+            <td><b>finish_subtask</b> <span class="dim">{&quot;summary&quot;: &quot;clamp the discounted total at zero&quot;}</span></td>
+            <td class="ok">ok</td>
+            <td><pre>clamp the discounted total at zero</pre></td></tr></table></div>
+
+<h2>final verification</h2>
+<div class="panel"><pre>........                                                                 [100%]
+8 passed in 0.01s
+</pre></div>
+</body></html>

@@ -1,0 +1,8 @@
+.work/
+traces/*.jsonl
+traces/no-probe/
+traces/plain/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/

@@ -1,0 +1,19 @@
+
+=== dropped_receipt ===========================================
+[ graph] 31 nodes, 23 edges, 4 declared claims
+[  fail] AssertionError: expected exactly one receipt
+[  rank] candidate causes:
+[  rank]   1. [0.333] receipt.py:6  "receipt.order_id == order.id"  (3 call hop(s) from a failing frame, shares terms with the error (0.11), crosses a component boundary, has a declared falsifier)
+[  rank]   2. [0.305] orders.py:5  "order is persisted before order_saved is emitted"  (3 call hop(s) from a failing frame, crosses a component boundary, has a declared falsifier)
+[  rank]   3. [0.305] receipt.py:5  "queue.delivery == at_least_once"  (3 call hop(s) from a failing frame, crosses a component boundary, has a declared falsifier)
+[  rank]   4. [0.305] store.py:10  "order.id is unique and stable across retries"  (3 call hop(s) from a failing frame, crosses a component boundary, has a declared falsifier)
+[ probe]   probe [no] receipt.order_id == order.id (null_order_id) -- different failure: AssertionError in tests/test_flow.py::test_receipt_matches_order
+[ probe]   probe [no] order is persisted before order_saved is emitted (emit_before_save) -- failing test still passes under this violation
+[ probe]   probe [REPRODUCED] queue.delivery == at_least_once (drop_message) -- AssertionError in tests/test_flow.py::test_receipt_matches_order (same signature)
+[  tool] !! replace_function {"path": "queue.py", "name": "FakeQueue.put", "source": "def put(self, topic, payload):\n 
+[  tool]      replacement is not valid Python: '(' was never closed at line 12
+[  tool] ok replace_function {"path": "queue.py", "name": "FakeQueue.put", "source": "def put(self, topic, payload):\n 
+[  tool] ok finish_subtask {"summary": "Replaced FakeQueue.put in queue.py to fix the issue."}
+[verdict] closed  tests_green=True  confirmed=yes  gate_blocks=0  open_claims=3
+[report ] ./traces/model/dropped_receipt.html
+exit=0

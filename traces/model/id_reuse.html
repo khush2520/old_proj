@@ -1,0 +1,121 @@
+<!doctype html><html><head><meta charset="utf-8">
+<title>GateKeeper &middot; id_reuse</title><style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#2a2f3a;--fg:#e6e8eb;--dim:#9aa3af;
+--ok:#3fb950;--bad:#f85149;--warn:#d29922;--accent:#58a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
+font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;padding:32px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:13px;text-transform:uppercase;
+letter-spacing:.08em;color:var(--dim);margin:28px 0 8px;font-weight:600}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px}
+.dim{color:var(--dim)}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 10px;
+border-bottom:1px solid var(--line);vertical-align:top;font-size:13px}
+th{color:var(--dim);font-weight:500;font-size:11px;text-transform:uppercase}
+tr:last-child td{border-bottom:0}.num{color:var(--accent)}
+.tag{display:inline-block;padding:1px 7px;border-radius:99px;font-size:11px;
+border:1px solid var(--line)}.tag.ok{border-color:var(--ok)}.tag.bad{border-color:var(--bad)}
+pre{background:#0b0d11;border:1px solid var(--line);border-radius:6px;padding:12px;
+overflow-x:auto;font-size:12px;margin:6px 0}
+.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;min-width:90px}
+.bar>i{display:block;height:100%;background:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.kv{font-size:12px}.kv b{color:var(--dim);font-weight:500}
+</style></head><body>
+<h1>GateKeeper <span class="dim">/ id_reuse</span>
+    <span class="tag">debug</span></h1>
+<p class="dim">tests/test_flow.py::test_order_ids_unique</p>
+
+<div class="grid">
+  <div class="panel"><div class="kv"><b>verdict</b></div>
+    <div class="ok" style="font-size:18px">closed</div></div>
+  <div class="panel"><div class="kv"><b>failure</b></div>
+    <div class="bad">AssertionError</div>
+    <div class="dim" style="font-size:12px">order ids must be unique</div></div>
+  <div class="panel"><div class="kv"><b>confirmed cause</b></div>
+    <div>order.id is unique and stable across retries</div></div>
+  <div class="panel"><div class="kv"><b>open claims at close</b></div>
+    <div class="warn">3</div></div>
+</div>
+
+
+<h2>attribution &mdash; heuristics propose, probes decide</h2>
+<div class="panel"><table>
+<tr><th></th><th>claim</th><th>score</th><th>features</th><th>probe</th></tr>
+
+        <tr>
+          <td class="num">1</td>
+          <td><b>order.id is unique and stable across retries</b><br><span class="dim">store.py:10
+            &middot; invariant &middot; anchor <code>store.py::Store.save</code></span></td>
+          <td><div class="bar"><i style="width:53%"></i></div>
+              <span class="dim">0.533</span></td>
+          <td class="dim" style="font-size:11px">prox=0.33 keyw=0.20 rece=1.00 cros=1.00 has_=1.00<br>hops=2</td>
+          <td><span class="tag ok">reproduced</span></td>
+        </tr>
+        <tr>
+          <td class="num">2</td>
+          <td><b>receipt.order_id == order.id</b><br><span class="dim">receipt.py:6
+            &middot; contract &middot; anchor <code>receipt.py::send_receipt</code></span></td>
+          <td><div class="bar"><i style="width:37%"></i></div>
+              <span class="dim">0.366</span></td>
+          <td class="dim" style="font-size:11px">prox=0.33 keyw=0.11 rece=0.03 cros=1.00 has_=1.00<br>hops=2</td>
+          <td><span class="tag bad">not_reproduced</span></td>
+        </tr>
+        <tr>
+          <td class="num">3</td>
+          <td><b>order is persisted before order_saved is emitted</b><br><span class="dim">orders.py:5
+            &middot; assumes &middot; anchor <code>orders.py::emit_order_saved</code></span></td>
+          <td><div class="bar"><i style="width:36%"></i></div>
+              <span class="dim">0.361</span></td>
+          <td class="dim" style="font-size:11px">prox=0.33 keyw=0.09 rece=0.03 cros=1.00 has_=1.00<br>hops=2</td>
+          <td><span class="tag bad">not_reproduced</span></td>
+        </tr>
+        <tr>
+          <td class="num">4</td>
+          <td><b>queue.delivery == at_least_once</b><br><span class="dim">receipt.py:5
+            &middot; assumes &middot; anchor <code>receipt.py::send_receipt</code></span></td>
+          <td><div class="bar"><i style="width:34%"></i></div>
+              <span class="dim">0.338</span></td>
+          <td class="dim" style="font-size:11px">prox=0.33 keyw=0.00 rece=0.03 cros=1.00 has_=1.00<br>hops=2</td>
+          <td></td>
+        </tr></table></div>
+
+<h2>probe &mdash; counterfactual execution on a clean copy</h2>
+<div class="panel"><table>
+<tr><th>claim</th><th>falsifier</th><th>result</th><th>detail</th></tr>
+
+        <tr><td>order.id is unique and stable across retries</td>
+            <td><code>reuse_order_id</code></td>
+            <td class="ok">reproduced</td>
+            <td class="dim">AssertionError in tests/test_flow.py::test_order_ids_unique (same signature)</td></tr>
+        <tr><td>receipt.order_id == order.id</td>
+            <td><code>null_order_id</code></td>
+            <td class="bad">not_reproduced</td>
+            <td class="dim">failing test still passes under this violation</td></tr>
+        <tr><td>order is persisted before order_saved is emitted</td>
+            <td><code>emit_before_save</code></td>
+            <td class="bad">not_reproduced</td>
+            <td class="dim">failing test still passes under this violation</td></tr>
+</table></div>
+
+
+<h2>harness gates</h2>
+<div class="panel"><p class='ok'>No gate fired.</p></div>
+
+<h2>agent transcript &mdash; the model only acted inside FIX</h2>
+<div class="panel"><table>
+<tr><th>#</th><th>call</th><th>status</th><th>observation</th></tr>
+
+        <tr><td class="dim">0</td>
+            <td><b>replace_function</b> <span class="dim">{&quot;path&quot;: &quot;store.py&quot;, &quot;name&quot;: &quot;Store.save&quot;, &quot;source&quot;: &quot;def save(self, order):\n    # @invariant order.id is unique and stable across retries inject=reuse_order_i</span></td>
+            <td class="ok">ok</td>
+            <td><pre>replaced Store.save in store.py</pre></td></tr>
+        <tr><td class="dim">1</td>
+            <td><b>finish_subtask</b> <span class="dim">{&quot;summary&quot;: &quot;Replaced Store.save in store.py to fix the issue.&quot;}</span></td>
+            <td class="ok">ok</td>
+            <td><pre>Replaced Store.save in store.py to fix the issue.</pre></td></tr></table></div>
+
+<h2>final verification</h2>
+<div class="panel"><pre>......                                                                   [100%]
+6 passed in 0.01s
+</pre></div>
+</body></html>
