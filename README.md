@@ -66,9 +66,11 @@ That is the proposal's steps 1–4 with the model on a leash.
 make demo          # one scenario, end to end, no model required
 make demo-all      # all three debug scenarios
 make demo-build    # the BUILD half: no write before a claim is declared
-make test          # the demo app's own suite (6 tests)
+make test          # demo app and harness tests
 make ablation      # A/B/C table for the report
+make graph         # generate a searchable SVG graph at traces/graph.html
 open traces/ordering.html
+open traces/graph.html
 ```
 
 No dependencies beyond `pytest` and Python 3.10+.
@@ -180,6 +182,7 @@ Files:
 | `harness/gate.py` | five policies; raises `Blocked` with a message the model must read |
 | `harness/tools.py` | 8 tools, path policy, no self-certification |
 | `harness/graph.py` | `ast` → SQLite: nodes, call edges, declared claims |
+| `harness/graph_view.py` | standalone, searchable SVG visualization of the graph |
 | `harness/rank.py` | proximity, keyword, recency, cross-component, has-falsifier |
 | `harness/probe.py` | falsifier on a clean copy → same signature? |
 | `harness/falsifiers.py` | the named one-line violations |

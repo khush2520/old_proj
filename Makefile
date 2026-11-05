@@ -1,4 +1,4 @@
-.PHONY: demo demo-all demo-build test ablation clean inspect model model-build
+.PHONY: demo demo-all demo-build test ablation clean inspect graph model model-build
 
 PY ?= python3
 MODEL ?= qwen2.5-coder:3b
@@ -18,7 +18,7 @@ demo-build:
 	@echo "report: traces/discount.html"
 
 test:
-	$(PY) -m pytest -q demoapp -p no:cacheprovider
+	$(PY) -m pytest -q demoapp/tests harness/tests -p no:cacheprovider
 
 # Real open-weight model, end to end. Needs `ollama serve` + a pulled model.
 # Start with the smallest one: on an 8 GB M1 a 7B swaps and takes minutes/turn.
@@ -51,3 +51,6 @@ inspect:
 	$(PY) -c "from harness.graph import build; g=build('demoapp'); \
 print(f'{len(g.nodes)} nodes, {len(g.edges)} edges, {len(g.claims)} claims'); \
 [print(f'  {c.kind:9} {c.falsifier:18} {c.anchor}\\n    \"{c.text}\"') for c in g.claims]"
+
+graph:
+	$(PY) -m harness.graph_view --root demoapp --output traces/graph.html

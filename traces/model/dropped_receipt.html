@@ -108,9 +108,9 @@ overflow-x:auto;font-size:12px;margin:6px 0}
         <tr><td class="dim">0</td>
             <td><b>replace_function</b> <span class="dim">{&quot;path&quot;: &quot;queue.py&quot;, &quot;name&quot;: &quot;FakeQueue.put&quot;, &quot;source&quot;: &quot;def put(self, topic, payload):\n        self.messages.append((topic, payload)\n&quot;}</span></td>
             <td class="bad">BLOCKED</td>
-            <td><pre>replacement is not valid Python: &#x27;(&#x27; was never closed at line 12</pre></td></tr>
+            <td><pre>replacement is not valid Python: &#x27;(&#x27; was never closed at line 2</pre></td></tr>
         <tr><td class="dim">1</td>
-            <td><b>replace_function</b> <span class="dim">{&quot;path&quot;: &quot;queue.py&quot;, &quot;name&quot;: &quot;FakeQueue.put&quot;, &quot;source&quot;: &quot;def put(self, topic, payload):\n        self.messages.append((topic, payload))\n&quot;}</span></td>
+            <td><b>replace_function</b> <span class="dim">{&quot;path&quot;: &quot;queue.py&quot;, &quot;name&quot;: &quot;FakeQueue.put&quot;, &quot;source&quot;: &quot;def put(self, topic, payload):\n    self.messages.append((topic, payload))\n&quot;}</span></td>
             <td class="ok">ok</td>
             <td><pre>replaced FakeQueue.put in queue.py</pre></td></tr>
         <tr><td class="dim">2</td>

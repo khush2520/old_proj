@@ -9,4 +9,4 @@ dependencies = ["pytest>=7"]
 gk = "harness.run:main"
 
 [tool.pytest.ini_options]
-testpaths = ["demoapp/tests"]
+testpaths = ["demoapp/tests", "harness/tests"]

@@ -353,6 +353,41 @@ def _console_log(kind: str, msg: str):
     print(f"[{label:>6}] {msg}")
 
 
+def _imported_sources(ws: str, specs: dict[str, str]) -> list[tuple[str, str]]:
+    """Return existing workspace modules imported by the generated specs."""
+    import ast
+
+    workspace = os.path.realpath(ws)
+    modules = set()
+    for source in specs.values():
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                modules.add(node.module)
+
+    sources = []
+    for module in sorted(modules):
+        relative = module.replace(".", os.sep)
+        candidates = [
+            (relative + ".py", os.path.join(ws, relative + ".py")),
+            (os.path.join(relative, "__init__.py"),
+             os.path.join(ws, relative, "__init__.py")),
+        ]
+        for rel, path in candidates:
+            resolved = os.path.realpath(path)
+            if (os.path.commonpath((workspace, resolved)) == workspace
+                    and os.path.isfile(resolved)):
+                with open(resolved, encoding="utf-8") as fh:
+                    sources.append((rel.replace(os.sep, "/"), fh.read()))
+                break
+    return sources
+
+
 BUILD_SYSTEM = """You are the coding agent inside GateKeeper, a reasoning harness.
 
 The harness has already written the failing spec. It owns the loop and enforces
@@ -362,6 +397,8 @@ two rules you cannot bypass:
 
 The spec is the contract. Define exactly the interface it imports, at module
 level, with the same names and the same signature. Do not wrap it in a class.
+Use the supplied source for imported project modules; do not guess their data
+structures or replace their classes.
 """
 
 
@@ -399,6 +436,7 @@ def run_build(scenario_name: str, cfg: Config) -> dict:
     provider = build_provider(cfg.provider, script=scenario.get("script")
                               if cfg.provider == "scripted" else None,
                               model=cfg.model)
+    imported_sources = _imported_sources(ws, scenario["spec"])
 
     messages = [
         {"role": "system", "content": BUILD_SYSTEM + "\n" + TOOL_DOC},
@@ -408,6 +446,10 @@ def run_build(scenario_name: str, cfg: Config) -> dict:
             + "\n\n".join(f"--- {rel} ---\n{c}" for rel, c in scenario["spec"].items())
             + (f"\n\nINTERFACE REQUIRED BY THE SPEC:\n{scenario['interface']}"
                if scenario.get("interface") else "")
+            + ("\n\nEXISTING SOURCE IMPORTED BY THE SPEC:\n"
+               + "\n\n".join(f"--- {rel} ---\n{source}"
+                            for rel, source in imported_sources)
+               if imported_sources else "")
             + f"\n\nFailure: {failure.get('exception')}: {failure.get('message')}\n"
             + "Implement the feature. Declare the claim it relies on first."
         )},
@@ -439,7 +481,11 @@ def run_build(scenario_name: str, cfg: Config) -> dict:
                 "HARNESS RE-OPENED: the spec is still red, so the subtask is not done.\n"
                 f"{now.get('exception')}: {now.get('message')}\n"
                 f"failing test: {now.get('test')}\n"
-                "Implement the missing behaviour and call finish_subtask again."
+                "Use the failing traceback below and the supplied imported source to "
+                "correct the implementation. Do not guess the imported object's shape.\n"
+                "PYTEST OUTPUT:\n"
+                f"{out_now[-1200:]}\n"
+                "Then rerun tests and call finish_subtask again."
             )
             trace.log("reopen", turn=turn, test=now.get("test"),
                       exception=now.get("exception"), message=now.get("message"))
