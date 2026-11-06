@@ -1,4 +1,4 @@
-.PHONY: demo demo-all demo-build test ablation clean inspect graph model model-build
+.PHONY: demo demo-all demo-build test ablation clean inspect graph model model-build pilot task-pilot
 
 PY ?= python3
 MODEL ?= qwen2.5-coder:3b
@@ -54,3 +54,15 @@ print(f'{len(g.nodes)} nodes, {len(g.edges)} edges, {len(g.claims)} claims'); \
 
 graph:
 	$(PY) -m harness.graph_view --root demoapp --output traces/graph.html
+
+pilot:
+	$(PY) -m harness.benchmark run --agent opencode \
+		--model ollama/$(MODEL) --scenario all
+
+task-pilot:
+	$(PY) -m harness.task_benchmark \
+		--repo "test case 1/mistune" \
+		--tasks "test case 1/mistune_experiment/tasks" \
+		--acceptance-tests "test case 1/mistune_experiment/acceptance_tests" \
+		--task all --model ollama/$(MODEL) \
+		--outdir "test case 1/mistune_experiment/results"

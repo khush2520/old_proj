@@ -199,6 +199,13 @@ def execute(action: dict, rt: Runtime) -> tuple[bool, str]:
         rt.gate.record(args.get("path", name), rt.state, b.reason)
         rt.emit("gate_block", tool=name, path=args.get("path", ""), reason=b.reason)
         return False, f"BLOCKED BY HARNESS: {b.reason}. {b.hint}"
+    except FileNotFoundError as exc:
+        return False, f"file not found: {args.get('path') or exc.filename or ''}"
+    except IsADirectoryError as exc:
+        return False, (
+            "expected a file, got a directory: "
+            f"{args.get('path') or exc.filename or ''}"
+        )
 
 
 TOOL_DOC = """Available tools (reply with ONE JSON object per turn):

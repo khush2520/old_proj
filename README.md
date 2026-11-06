@@ -69,6 +69,8 @@ make demo-build    # the BUILD half: no write before a claim is declared
 make test          # demo app and harness tests
 make ablation      # A/B/C table for the report
 make graph         # generate a searchable SVG graph at traces/graph.html
+make pilot         # compare OpenCode alone vs OpenCode + GateKeeper evidence (3-case pilot)
+make task-pilot    # compare the supplied Mistune T1–T3 tasks with/without policies
 open traces/ordering.html
 open traces/graph.html
 ```
@@ -123,6 +125,72 @@ What to look for in a live run:
 
 The model never decides whether a claim is verified, and a bad patch cannot
 produce a green verdict. That is the property the live runs are there to show.
+
+### OpenCode comparison pilot
+
+With OpenCode installed and the Ollama model available, install the project
+entry point and run the pilot:
+
+```bash
+python3 -m pip install -e .
+gatekeeper run --agent opencode --model ollama/qwen2.5-coder:3b \
+  --scenario all --rounds 1
+```
+
+Each planted bug runs in two isolated copies using the same OpenCode model and
+the same GateKeeper tool bridge: (1) with policy checks disabled and no
+investigation evidence, and (2) with ranked claims, falsifier probes, and
+GateKeeper edit policies enabled. The model proposes JSON tool actions;
+GateKeeper's bridge dispatches them. Test edits are blocked live in the
+GateKeeper condition and detected/rejected after the run in the baseline.
+
+The report records whether the unchanged visible suite passes, action count,
+token usage, and runtime in `traces/opencode-pilot/`. This is a three-scenario
+feasibility pilot, not the proposed 20-bug study. It is not a comparison against
+OpenCode's normal unrestricted native tool workflow. A passing visible suite is
+not proof of correctness on unseen cases; "wrong fixes accepted" requires an
+independent hidden-test oracle and is not measured here.
+
+### External repository task pilot
+
+`make task-pilot` runs each `T*.md` task in `test case 1/mistune` against its
+paired acceptance test. Each arm starts from a fresh repository copy. Both use
+the same OpenCode model and JSON tool bridge; the gated arm additionally
+provides an AST graph summary and enforces claim-before-write, test protection,
+and strict edits. This BUILD-task pilot does not use falsifier probes. Results
+are written under `test case 1/mistune_experiment/results/`. It is a small
+exploratory comparison, not a statistically meaningful benchmark.
+
+To use the Codex CLI instead of OpenCode, pass `--agent codex` and omit
+`--model` to use Codex's configured default. Codex is run in read-only sandbox
+mode and can propose only JSON tool actions; the shared bridge performs edits
+and applies GateKeeper policies in the gated arm:
+
+```bash
+python3 -m harness.task_benchmark \
+  --agent codex --repo "test case 1/mistune" \
+  --tasks "test case 1/mistune_experiment/tasks" \
+  --acceptance-tests "test case 1/mistune_experiment/acceptance_tests" \
+  --task all --outdir "test case 1/mistune_experiment/results-codex"
+```
+
+For an Ollama Cloud model, sign in with `ollama signin` and use the native
+Ollama tool-call runner. For example, Beam is available as `beam:cloud` and
+supports explicit thinking levels:
+
+```bash
+python3 -m harness.task_benchmark \
+  --agent ollama --model beam:cloud --reasoning-effort low \
+  --repo "test case 1/mistune" \
+  --tasks "test case 1/mistune_experiment/tasks" \
+  --acceptance-tests "test case 1/mistune_experiment/acceptance_tests" \
+  --task all --run-order gated-first \
+  --outdir "test case 1/mistune_experiment/results-ollama-beam"
+```
+
+The runner sends model tool calls through the same GateKeeper tool bridge;
+`--reasoning-effort` sets Ollama's `think` level. Cloud inference requires the
+Ollama CLI to be signed in.
 
 ---
 
