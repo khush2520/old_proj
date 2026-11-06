@@ -206,3 +206,4 @@ def test_report_includes_paired_metric_bar_graphs(tmp_path):
     assert "No GateKeeper" in report and "GateKeeper</span>" in report
     assert 'class="bar baseline"' in report and 'class="bar gated"' in report
     assert "Small pilot (1 task)" in report
+    assert "GateKeeper / external-task comparison" in report

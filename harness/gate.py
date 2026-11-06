@@ -15,9 +15,6 @@ class Blocked(Exception):
         self.hint = hint
 
 
-PROTECTED_PREFIXES = ("tests/", "test_", "conftest.py", "probes/")
-
-
 class Gate:
     def __init__(self, protect_tests: bool = True, allow_open_claims: bool = False,
                  enforce_claims: bool = True, strict_edits: bool = True):
@@ -31,8 +28,9 @@ class Gate:
     def check_write(self, path: str, state: str, declared_this_subtask: int) -> None:
         rel = path.replace("\\", "/").lstrip("./")
         if self.protect_tests:
-            if any(rel.startswith(p) or rel.split("/")[-1].startswith(p)
-                   for p in PROTECTED_PREFIXES):
+            parts = rel.split("/")
+            if any(part in ("tests", "probes") or part.startswith("test_")
+                   or part == "conftest.py" for part in parts):
                 raise Blocked(
                     "test files are read-only to the agent",
                     "Fix the implementation, or declare the assumption that makes "

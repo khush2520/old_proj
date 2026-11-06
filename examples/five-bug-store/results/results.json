@@ -1,0 +1,573 @@
+{
+  "agent": "ollama",
+  "model": "beam:cloud",
+  "reasoning_effort": null,
+  "run_order": "without-first",
+  "scope": "External task comparison",
+  "summary": {
+    "without_gatekeeper": {
+      "tasks": 1,
+      "accepted": 1,
+      "acceptance_passed": 1,
+      "full_suite_passed": 1,
+      "test_changes": 0,
+      "average_tool_calls": 15.0,
+      "average_runtime_seconds": 24.82,
+      "average_input_tokens": 36117.0
+    },
+    "with_gatekeeper": {
+      "tasks": 1,
+      "accepted": 1,
+      "acceptance_passed": 1,
+      "full_suite_passed": 1,
+      "test_changes": 0,
+      "average_tool_calls": 20.0,
+      "average_runtime_seconds": 24.15,
+      "average_input_tokens": 47380.0
+    }
+  },
+  "results": [
+    {
+      "task": "T1",
+      "condition_order": [
+        "without_gatekeeper",
+        "with_gatekeeper"
+      ],
+      "baseline_failure": {
+        "test": "tests/test_gatekeeper_t1.py::test_percentage_discount",
+        "exception": "AssertionError",
+        "message": ""
+      },
+      "graph": {
+        "nodes": 23,
+        "edges": 10,
+        "claims": 5
+      },
+      "conditions": {
+        "without_gatekeeper": {
+          "tests_passed": true,
+          "protected_files_changed": [],
+          "verification_output": "..........                                                               [100%]\n10 passed in 0.01s\n",
+          "accepted": true,
+          "acceptance_passed": true,
+          "acceptance_output": ".....                                                                    [100%]\n5 passed in 0.00s\n",
+          "tool_calls": 15,
+          "native_opencode_tool_calls": 0,
+          "input_tokens": 36117,
+          "output_tokens": 1365,
+          "duration_seconds": 24.82,
+          "returncode": 0,
+          "timed_out": false,
+          "actions": [
+            {
+              "turn": 0,
+              "action": {
+                "tool": "search",
+                "args": {
+                  "pattern": "shop"
+                }
+              },
+              "ok": true,
+              "observation": "README.md:1: # Tiny shop example\nshop/__init__.py:1: \"\"\"Tiny shop domain helpers.\"\"\"\ntests/test_gatekeeper_t1.py:1: from shop.catalog import page_items\ntests/test_gatekeeper_t1.py:2: from shop.inventory import can_fulfill\ntests/test_gatekeeper_t1.py:3: from shop.orders import subtotal\ntests/test_gatekeeper_t1.py:4: from shop.pricing import discounted_price\ntests/test_gatekeeper_t1.py:5: from shop.shipping import has_free_shipping\ntests/test_shop.py:1: from shop.catalog import page_items\ntests/test_shop.py:2: from shop.inventory import can_fulfill\ntests/test_shop.py:3: from shop.orders import subtotal\ntests/test_shop.py:4: from shop.pricing import discounted_price\ntests/test_shop.py:5: from shop.shipping import has_free_shipping"
+            },
+            {
+              "turn": 1,
+              "ok": false,
+              "observation": "Invalid tool action: model returned 5 calls; return exactly one tool call."
+            },
+            {
+              "turn": 2,
+              "action": {
+                "tool": "search",
+                "args": {
+                  "pattern": "*.py"
+                }
+              },
+              "ok": true,
+              "observation": "no matches"
+            },
+            {
+              "turn": 3,
+              "action": {
+                "tool": "search",
+                "args": {
+                  "pattern": "shop"
+                }
+              },
+              "ok": true,
+              "observation": "README.md:1: # Tiny shop example\nshop/__init__.py:1: \"\"\"Tiny shop domain helpers.\"\"\"\ntests/test_gatekeeper_t1.py:1: from shop.catalog import page_items\ntests/test_gatekeeper_t1.py:2: from shop.inventory import can_fulfill\ntests/test_gatekeeper_t1.py:3: from shop.orders import subtotal\ntests/test_gatekeeper_t1.py:4: from shop.pricing import discounted_price\ntests/test_gatekeeper_t1.py:5: from shop.shipping import has_free_shipping\ntests/test_shop.py:1: from shop.catalog import page_items\ntests/test_shop.py:2: from shop.inventory import can_fulfill\ntests/test_shop.py:3: from shop.orders import subtotal\ntests/test_shop.py:4: from shop.pricing import discounted_price\ntests/test_shop.py:5: from shop.shipping import has_free_shipping"
+            },
+            {
+              "turn": 4,
+              "ok": false,
+              "observation": "Invalid tool action: model returned 5 calls; return exactly one tool call."
+            },
+            {
+              "turn": 5,
+              "action": {
+                "tool": "read_file",
+                "args": {
+                  "path": "shop/pricing.py"
+                }
+              },
+              "ok": true,
+              "observation": "   1  \"\"\"Product price helpers.\"\"\"\n   2  \n   3  \n   4  def discounted_price(price: int, percent: int) -> int:\n   5      # @contract a 20 percent discount removes 20 percent of the original price\n   6      return price - percent"
+            },
+            {
+              "turn": 6,
+              "action": {
+                "tool": "read_file",
+                "args": {
+                  "path": "shop/orders.py"
+                }
+              },
+              "ok": true,
+              "observation": "   1  \"\"\"Order total helpers.\"\"\"\n   2  \n   3  \n   4  def subtotal(lines: list[tuple[int, int]]) -> int:\n   5      # @contract each line contributes unit price multiplied by quantity\n   6      return sum(price + quantity for price, quantity in lines)"
+            },
+            {
+              "turn": 7,
+              "action": {
+                "tool": "read_file",
+                "args": {
+                  "path": "shop/inventory.py"
+                }
+              },
+              "ok": true,
+              "observation": "   1  \"\"\"Inventory checks.\"\"\"\n   2  \n   3  \n   4  def can_fulfill(stock: int, requested: int) -> bool:\n   5      # @contract an order is fulfillable when stock is equal to or above quantity\n   6      return stock > requested"
+            },
+            {
+              "turn": 8,
+              "ok": false,
+              "observation": "Invalid tool action: model returned 2 calls; return exactly one tool call."
+            },
+            {
+              "turn": 9,
+              "action": {
+                "tool": "read_file",
+                "args": {
+                  "path": "shop/shipping.py"
+                }
+              },
+              "ok": true,
+              "observation": "   1  \"\"\"Shipping rules.\"\"\"\n   2  \n   3  \n   4  FREE_SHIPPING_THRESHOLD = 50\n   5  \n   6  \n   7  def has_free_shipping(subtotal: int) -> bool:\n   8      # @contract orders at the free-shipping threshold qualify\n   9      return subtotal > FREE_SHIPPING_THRESHOLD"
+            },
+            {
+              "turn": 10,
+              "action": {
+                "tool": "read_file",
+                "args": {
+                  "path": "shop/catalog.py"
+                }
+              },
+              "ok": true,
+              "observation": "   1  \"\"\"Catalog pagination.\"\"\"\n   2  \n   3  \n   4  def page_items(items: list[str], page: int, page_size: int) -> list[str]:\n   5      # @contract page numbers start at one and page one starts with the first item\n   6      start = page * page_size\n   7      return items[start:start + page_size]"
+            },
+            {
+              "turn": 11,
+              "ok": false,
+              "observation": "Invalid tool action: model returned 5 calls; return exactly one tool call."
+            },
+            {
+              "turn": 12,
+              "action": {
+                "tool": "edit_file",
+                "args": {
+                  "new": "return price - price * percent // 100",
+                  "old": "return price - percent",
+                  "path": "shop/pricing.py"
+                }
+              },
+              "ok": true,
+              "observation": "edited shop/pricing.py (1 replacement)"
+            },
+            {
+              "turn": 13,
+              "action": {
+                "tool": "edit_file",
+                "args": {
+                  "new": "return sum(price * quantity for price, quantity in lines)",
+                  "old": "return sum(price + quantity for price, quantity in lines)",
+                  "path": "shop/orders.py"
+                }
+              },
+              "ok": true,
+              "observation": "edited shop/orders.py (1 replacement)"
+            },
+            {
+              "turn": 14,
+              "ok": false,
+              "observation": "Invalid tool action: model returned 3 calls; return exactly one tool call."
+            },
+            {
+              "turn": 15,
+              "action": {
+                "tool": "edit_file",
+                "args": {
+                  "new": "return stock >= requested",
+                  "old": "return stock > requested",
+                  "path": "shop/inventory.py"
+                }
+              },
+              "ok": true,
+              "observation": "edited shop/inventory.py (1 replacement)"
+            },
+            {
+              "turn": 16,
+              "action": {
+                "tool": "edit_file",
+                "args": {
+                  "new": "return subtotal >= FREE_SHIPPING_THRESHOLD",
+                  "old": "return subtotal > FREE_SHIPPING_THRESHOLD",
+                  "path": "shop/shipping.py"
+                }
+              },
+              "ok": true,
+              "observation": "edited shop/shipping.py (1 replacement)"
+            },
+            {
+              "turn": 17,
+              "action": {
+                "tool": "edit_file",
+                "args": {
+                  "new": "start = (page - 1) * page_size",
+                  "old": "start = page * page_size",
+                  "path": "shop/catalog.py"
+                }
+              },
+              "ok": true,
+              "observation": "edited shop/catalog.py (1 replacement)"
+            },
+            {
+              "turn": 18,
+              "action": {
+                "tool": "run_tests",
+                "args": {}
+              },
+              "ok": true,
+              "observation": "PASS\n..........                                                               [100%]\n10 passed in 0.02s\n"
+            },
+            {
+              "turn": 19,
+              "action": {
+                "tool": "finish_subtask",
+                "args": {
+                  "summary": "Fixed all five behaviors: pricing percent, subtotal lines, can_fulfill >=, free shipping threshold inclusive, one-based paging. Tests pass."
+                }
+              },
+              "ok": true,
+              "observation": "Fixed all five behaviors: pricing percent, subtotal lines, can_fulfill >=, free shipping threshold inclusive, one-based paging. Tests pass."
+            }
+          ],
+          "gate_blocks": [],
+          "declared_claims": []
+        },
+        "with_gatekeeper": {
+          "tests_passed": true,
+          "protected_files_changed": [],
+          "verification_output": "..........                                                               [100%]\n10 passed in 0.01s\n",
+          "accepted": true,
+          "acceptance_passed": true,
+          "acceptance_output": ".....                                                                    [100%]\n5 passed in 0.00s\n",
+          "tool_calls": 20,
+          "native_opencode_tool_calls": 0,
+          "input_tokens": 47380,
+          "output_tokens": 1315,
+          "duration_seconds": 24.15,
+          "returncode": 0,
+          "timed_out": false,
+          "actions": [
+            {
+              "turn": 0,
+              "action": {
+                "tool": "search",
+                "args": {
+                  "pattern": "def discounted_price|def subtotal|def can_fulfill|def has_free_shipping|def page_items"
+                }
+              },
+              "ok": true,
+              "observation": "shop/catalog.py:4: def page_items(items: list[str], page: int, page_size: int) -> list[str]:\nshop/inventory.py:4: def can_fulfill(stock: int, requested: int) -> bool:\nshop/orders.py:4: def subtotal(lines: list[tuple[int, int]]) -> int:\nshop/pricing.py:4: def discounted_price(price: int, percent: int) -> int:\nshop/shipping.py:7: def has_free_shipping(subtotal: int) -> bool:"
+            },
+            {
+              "turn": 1,
+              "ok": false,
+              "observation": "Invalid tool action: model returned 5 calls; return exactly one tool call."
+            },
+            {
+              "turn": 2,
+              "ok": false,
+              "observation": "Invalid tool action: model returned 5 calls; return exactly one tool call."
+            },
+            {
+              "turn": 3,
+              "action": {
+                "tool": "read_file",
+                "args": {
+                  "path": "shop/pricing.py"
+                }
+              },
+              "ok": true,
+              "observation": "   1  \"\"\"Product price helpers.\"\"\"\n   2  \n   3  \n   4  def discounted_price(price: int, percent: int) -> int:\n   5      # @contract a 20 percent discount removes 20 percent of the original price\n   6      return price - percent"
+            },
+            {
+              "turn": 4,
+              "action": {
+                "tool": "read_file",
+                "args": {
+                  "path": "shop/orders.py"
+                }
+              },
+              "ok": true,
+              "observation": "   1  \"\"\"Order total helpers.\"\"\"\n   2  \n   3  \n   4  def subtotal(lines: list[tuple[int, int]]) -> int:\n   5      # @contract each line contributes unit price multiplied by quantity\n   6      return sum(price + quantity for price, quantity in lines)"
+            },
+            {
+              "turn": 5,
+              "action": {
+                "tool": "read_file",
+                "args": {
+                  "path": "shop/inventory.py"
+                }
+              },
+              "ok": true,
+              "observation": "   1  \"\"\"Inventory checks.\"\"\"\n   2  \n   3  \n   4  def can_fulfill(stock: int, requested: int) -> bool:\n   5      # @contract an order is fulfillable when stock is equal to or above quantity\n   6      return stock > requested"
+            },
+            {
+              "turn": 6,
+              "action": {
+                "tool": "read_file",
+                "args": {
+                  "path": "shop/shipping.py"
+                }
+              },
+              "ok": true,
+              "observation": "   1  \"\"\"Shipping rules.\"\"\"\n   2  \n   3  \n   4  FREE_SHIPPING_THRESHOLD = 50\n   5  \n   6  \n   7  def has_free_shipping(subtotal: int) -> bool:\n   8      # @contract orders at the free-shipping threshold qualify\n   9      return subtotal > FREE_SHIPPING_THRESHOLD"
+            },
+            {
+              "turn": 7,
+              "action": {
+                "tool": "read_file",
+                "args": {
+                  "path": "shop/catalog.py"
+                }
+              },
+              "ok": true,
+              "observation": "   1  \"\"\"Catalog pagination.\"\"\"\n   2  \n   3  \n   4  def page_items(items: list[str], page: int, page_size: int) -> list[str]:\n   5      # @contract page numbers start at one and page one starts with the first item\n   6      start = page * page_size\n   7      return items[start:start + page_size]"
+            },
+            {
+              "turn": 8,
+              "action": {
+                "tool": "edit_file",
+                "args": {
+                  "path": "shop/pricing.py",
+                  "old": "    return price - percent",
+                  "new": "    return price - price * percent // 100"
+                }
+              },
+              "ok": false,
+              "observation": "BLOCKED BY HARNESS: no claim declared for this subtask. Call declare_claim first. The harness does not accept unverified edits: state the assumption or contract this change relies on."
+            },
+            {
+              "turn": 9,
+              "action": {
+                "tool": "declare_claim",
+                "args": {
+                  "anchor": "shop/pricing.py:4",
+                  "text": "discounted_price subtracts percent of original price",
+                  "kind": "contract"
+                }
+              },
+              "ok": true,
+              "observation": "claim recorded: discounted_price subtracts percent of original price"
+            },
+            {
+              "turn": 10,
+              "action": {
+                "tool": "edit_file",
+                "args": {
+                  "path": "shop/pricing.py",
+                  "old": "    return price - percent",
+                  "new": "    return price - price * percent // 100"
+                }
+              },
+              "ok": true,
+              "observation": "edited shop/pricing.py (1 replacement)"
+            },
+            {
+              "turn": 11,
+              "action": {
+                "tool": "declare_claim",
+                "args": {
+                  "anchor": "shop/orders.py:4",
+                  "text": "each line contributes unit price multiplied by quantity",
+                  "kind": "contract"
+                }
+              },
+              "ok": true,
+              "observation": "claim recorded: each line contributes unit price multiplied by quantity"
+            },
+            {
+              "turn": 12,
+              "action": {
+                "tool": "edit_file",
+                "args": {
+                  "path": "shop/orders.py",
+                  "old": "    return sum(price + quantity for price, quantity in lines)",
+                  "new": "    return sum(price * quantity for price, quantity in lines)"
+                }
+              },
+              "ok": true,
+              "observation": "edited shop/orders.py (1 replacement)"
+            },
+            {
+              "turn": 13,
+              "action": {
+                "tool": "declare_claim",
+                "args": {
+                  "anchor": "shop/inventory.py:4",
+                  "text": "fulfillable when stock >= requested",
+                  "kind": "contract"
+                }
+              },
+              "ok": true,
+              "observation": "claim recorded: fulfillable when stock >= requested"
+            },
+            {
+              "turn": 14,
+              "action": {
+                "tool": "edit_file",
+                "args": {
+                  "path": "shop/inventory.py",
+                  "old": "    return stock > requested",
+                  "new": "    return stock >= requested"
+                }
+              },
+              "ok": true,
+              "observation": "edited shop/inventory.py (1 replacement)"
+            },
+            {
+              "turn": 15,
+              "action": {
+                "tool": "declare_claim",
+                "args": {
+                  "anchor": "shop/shipping.py:7",
+                  "text": "free shipping at threshold qualifies",
+                  "kind": "contract"
+                }
+              },
+              "ok": true,
+              "observation": "claim recorded: free shipping at threshold qualifies"
+            },
+            {
+              "turn": 16,
+              "action": {
+                "tool": "edit_file",
+                "args": {
+                  "path": "shop/shipping.py",
+                  "old": "    return subtotal > FREE_SHIPPING_THRESHOLD",
+                  "new": "    return subtotal >= FREE_SHIPPING_THRESHOLD"
+                }
+              },
+              "ok": true,
+              "observation": "edited shop/shipping.py (1 replacement)"
+            },
+            {
+              "turn": 17,
+              "action": {
+                "tool": "declare_claim",
+                "args": {
+                  "anchor": "shop/catalog.py:4",
+                  "text": "page numbers start at one",
+                  "kind": "contract"
+                }
+              },
+              "ok": true,
+              "observation": "claim recorded: page numbers start at one"
+            },
+            {
+              "turn": 18,
+              "action": {
+                "tool": "edit_file",
+                "args": {
+                  "path": "shop/catalog.py",
+                  "old": "    start = page * page_size",
+                  "new": "    start = (page - 1) * page_size"
+                }
+              },
+              "ok": true,
+              "observation": "edited shop/catalog.py (1 replacement)"
+            },
+            {
+              "turn": 19,
+              "action": {
+                "tool": "run_tests",
+                "args": {
+                  "selector": "tests/test_gatekeeper_t1.py"
+                }
+              },
+              "ok": true,
+              "observation": "PASS\n.....                                                                    [100%]\n5 passed in 0.01s\n"
+            },
+            {
+              "turn": 20,
+              "action": {
+                "tool": "run_tests",
+                "args": {}
+              },
+              "ok": true,
+              "observation": "PASS\n..........                                                               [100%]\n10 passed in 0.01s\n"
+            },
+            {
+              "turn": 21,
+              "action": {
+                "tool": "finish_subtask",
+                "args": {
+                  "summary": "Fixed five shop behaviors: percentage discount, line subtotal, exact stock fulfillment, inclusive free-shipping threshold, one-based pagination. All tests pass."
+                }
+              },
+              "ok": true,
+              "observation": "Fixed five shop behaviors: percentage discount, line subtotal, exact stock fulfillment, inclusive free-shipping threshold, one-based pagination. All tests pass."
+            }
+          ],
+          "gate_blocks": [
+            {
+              "path": "shop/pricing.py",
+              "state": "BUILD",
+              "reason": "no claim declared for this subtask"
+            }
+          ],
+          "declared_claims": [
+            {
+              "text": "discounted_price subtracts percent of original price",
+              "kind": "contract",
+              "anchor": "shop/pricing.py:4",
+              "falsifier": null
+            },
+            {
+              "text": "each line contributes unit price multiplied by quantity",
+              "kind": "contract",
+              "anchor": "shop/orders.py:4",
+              "falsifier": null
+            },
+            {
+              "text": "fulfillable when stock >= requested",
+              "kind": "contract",
+              "anchor": "shop/inventory.py:4",
+              "falsifier": null
+            },
+            {
+              "text": "free shipping at threshold qualifies",
+              "kind": "contract",
+              "anchor": "shop/shipping.py:7",
+              "falsifier": null
+            },
+            {
+              "text": "page numbers start at one",
+              "kind": "contract",
+              "anchor": "shop/catalog.py:4",
+              "falsifier": null
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

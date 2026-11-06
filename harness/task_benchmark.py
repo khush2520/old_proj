@@ -249,6 +249,7 @@ def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
             history.append({"observation": observation})
             continue
 
+        runtime.current_turn = turn
         ok, observation = execute(action, runtime)
         tool_calls += 1
         observations.append({"turn": turn, "action": action, "ok": ok,
@@ -457,6 +458,7 @@ def _run_ollama(workspace: str, model: str, prompt: str, timeout: int,
             except json.JSONDecodeError:
                 args = {}
         action = {"tool": name, "args": args}
+        runtime.current_turn = turn
         ok, observation = execute(action, runtime)
         tool_calls += 1
         observations.append({"turn": turn, "action": action,
@@ -464,7 +466,14 @@ def _run_ollama(workspace: str, model: str, prompt: str, timeout: int,
         messages.append(message)
 
         if name == "finish_subtask":
-            verify_rc, verify_output = failure_mod.run_pytest(workspace, fail_fast=True)
+            if runtime.test_runner:
+                verify_rc, verify_output = runtime.test_runner(
+                    None, fail_fast=True
+                )
+            else:
+                verify_rc, verify_output = failure_mod.run_pytest(
+                    workspace, fail_fast=True
+                )
             if verify_rc == 0:
                 break
             current_failure = failure_mod.parse(verify_output, workspace)
@@ -638,7 +647,7 @@ def _write_report(
         "model": model,
         "reasoning_effort": reasoning_effort,
         "run_order": run_order,
-        "scope": "Mistune task comparison",
+        "scope": "External task comparison",
         "summary": summary,
         "results": results,
     }
@@ -745,7 +754,7 @@ h2{{font-size:22px;margin:28px 0 4px}}h3{{font-size:17px;margin:0}}.chart-headin
 td,th{{border-bottom:1px solid var(--line);padding:10px;text-align:left;white-space:nowrap}}th{{color:var(--muted);font-weight:600}}
 @media(max-width:520px){{.bar-row{{grid-template-columns:78px minmax(30px,1fr) 90px;gap:5px}}.bar-name,.bar-value{{font-size:11px}}}}
 </style>
-<main><h1>GateKeeper / Mistune comparison</h1>
+<main><h1>GateKeeper / external-task comparison</h1>
 <p class="meta">Agent: {html.escape(agent)} · Model: {html.escape(model or 'configured default')} ·
 Reasoning effort: {html.escape(reasoning_effort or 'default')} ·
 {len(results)} tasks · matched clean workspaces · order: {html.escape(run_order)}</p>

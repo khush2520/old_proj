@@ -5,6 +5,7 @@ import ast
 import os
 import re
 from dataclasses import dataclass, field
+from typing import Callable
 
 from . import failure as failure_mod
 from .gate import Blocked, Gate
@@ -25,6 +26,8 @@ class Runtime:
     memory: object = None
     memory_mode: str | None = None
     context_budget: int = 8000
+    test_runner: Callable[[str | None, bool], tuple[int, str]] | None = None
+    current_turn: int | None = None
 
     def __post_init__(self):
         self.memory_mode = self.memory_mode or os.environ.get("GATEKEEPER_MEMORY", "off")
@@ -50,10 +53,12 @@ class Runtime:
         self.memory.event("context", **metrics)
         return "\n\n" + text + ("\n\n" + MEMORY_DOC if self.memory_mode == "reasoning" else "")
 
-    def edited(self):
+    def edited(self, path: str | None = None, tool: str | None = None):
+        self.emit("file_update", path=path, tool=tool, turn=self.current_turn)
         if self.memory:
             changed = self.memory.sync()
-            self.emit("graph_update", changed=changed)
+            self.emit("graph_update", changed=changed, path=path, tool=tool,
+                      turn=self.current_turn)
 
     def verification(self, passed, selector=None, **details):
         if self.memory:
@@ -203,7 +208,7 @@ def execute(action: dict, rt: Runtime) -> tuple[bool, str]:
                     )
                 os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
                 open(path, "w", encoding="utf-8").write(args.get("content", ""))
-                rt.edited()
+                rt.edited(rel, name)
                 return True, f"wrote {rel} ({len(args.get('content', ''))} bytes)"
             if name == "replace_function":
                 try:
@@ -211,7 +216,7 @@ def execute(action: dict, rt: Runtime) -> tuple[bool, str]:
                                              args.get("source", ""))
                 except (ValueError, SyntaxError) as exc:
                     return False, str(exc)
-                rt.edited()
+                rt.edited(rel, name)
                 return True, f"replaced {qual} in {rel}"
             old, new = args.get("old", ""), args.get("new", "")
             if not old:
@@ -223,11 +228,14 @@ def execute(action: dict, rt: Runtime) -> tuple[bool, str]:
             if count > 1:
                 return False, f"'old' appears {count} times in {rel}; make it unique"
             open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
-            rt.edited()
+            rt.edited(rel, name)
             return True, f"edited {rel} (1 replacement)"
 
         if name == "run_tests":
-            rc, out = failure_mod.run_pytest(rt.ws, args.get("selector"))
+            if rt.test_runner:
+                rc, out = rt.test_runner(args.get("selector"), fail_fast=False)
+            else:
+                rc, out = failure_mod.run_pytest(rt.ws, args.get("selector"))
             rt.verification(rc == 0, args.get("selector"), source="agent_test_tool")
             summary = "PASS" if rc == 0 else "FAIL"
             return True, f"{summary}\n" + out[-1500:]
