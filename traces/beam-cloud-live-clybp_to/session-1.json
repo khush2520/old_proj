@@ -1,0 +1,20 @@
+{
+  "returncode": 1,
+  "timed_out": false,
+  "duration_seconds": 0.04,
+  "tool_calls": 0,
+  "native_opencode_tool_calls": 0,
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "stdout": "",
+  "stderr": "Ollama API request failed: <urlopen error [Errno 8] nodename nor servname provided, or not known>",
+  "actions": [],
+  "session": 1,
+  "accepted": false,
+  "tests_passed": false,
+  "protected_files_changed": false,
+  "verification_output": "\n==================================== ERRORS ====================================\n_ ERROR collecting .work/beam-cloud-live-clybp_to/repo/tests/test_discount.py __\nImportError while importing test module '/Users/hrisha/Desktop/github/autose_proj/.work/beam-cloud-live-clybp_to/repo/tests/test_discount.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_discount.py:2: in <module>\n    from discount import apply_discount\nE   ModuleNotFoundError: No module named 'discount'\n=========================== short test summary info ============================\nERROR tests/test_discount.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.10s\n",
+  "prior_reasoning": [],
+  "reasoning": [],
+  "workspace": "/Users/hrisha/Desktop/github/autose_proj/.work/beam-cloud-live-clybp_to/repo"
+}

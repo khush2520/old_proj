@@ -1,0 +1,97 @@
+
+
+[GateKeeper Context]
+assumes R4e1f9be0a14d [SUPPORTED] session=9bfa8ec6c06a47808f0b35b629b51da8: apply_discount uses cart.total() and clamps at zero.
+Evidence (suite result; not proof of claim): {"passed": true, "selector": null, "records": ["R4e1f9be0a14d", "R9e7d36105679"], "source": "independent_final_suite", "output": "........                                                                 [100%]\n8 passed in 0.01s\n"}
+Evidence (suite result; not proof of claim): {"passed": true, "selector": "tests", "records": ["R4e1f9be0a14d", "R9e7d36105679"], "source": "agent_test_tool"}
+Evidence (suite result; not proof of claim): {"passed": true, "selector": "tests/test_discount.py", "records": ["R4e1f9be0a14d"], "source": "agent_test_tool"}
+decision R9e7d36105679 [PROPOSED] session=9bfa8ec6c06a47808f0b35b629b51da8: apply_discount computes discounted total from cart.total(), rounds to two decimals, and clamps negatives to zero.
+Evidence (suite result; not proof of claim): {"passed": true, "selector": null, "records": ["R4e1f9be0a14d", "R9e7d36105679"], "source": "independent_final_suite", "output": "........                                                                 [100%]\n8 passed in 0.01s\n"}
+Evidence (suite result; not proof of claim): {"passed": true, "selector": "tests", "records": ["R4e1f9be0a14d", "R9e7d36105679"], "source": "agent_test_tool"}
+assumes orders.py::emit_order_saved#5 [untested] session=source annotation: order is persisted before order_saved is emitted
+assumes receipt.py::send_receipt#5 [untested] session=source annotation: queue.delivery == at_least_once
+contract receipt.py::send_receipt#6 [untested] session=source annotation: receipt.order_id == order.id
+invariant store.py::Store.save#10 [untested] session=source annotation: order.id is unique and stable across retries
+Code: discount.py::apply_discount
+Code: tests/test_discount.py::test_negative_percentage_rejected
+Code: tests/test_discount.py::test_discount_never_negative
+Code: mod::tests/test_discount.py
+Code: tests/test_discount.py::test_discount_applied
+Code: cart.py::Cart.total
+Code: tests/test_flow.py::_run
+Code: tests/test_flow.py::test_order_persisted
+Code: tests/test_flow.py::test_order_saved_event_has_persisted_id
+Code: mod::tests/test_flow.py
+Code: orders.py::emit_order_saved
+Code: tests/test_flow.py::test_checkout_total
+Code: tests/test_flow.py::test_order_ids_unique
+Code: tests/test_flow.py::test_receipt_delivered
+Code: tests/test_flow.py::test_receipt_matches_order
+Code: mod::discount.py
+Code: cart.py::Cart
+Code: cart.py::Cart.add
+Code: mod::cart.py
+Code: mod::queue.py
+Code: mod::service.py
+Code: mod::store.py
+Code: queue.py::FakeQueue.sent
+Code: receipt.py::send_receipt
+Code: service.py::build_order
+Code: service.py::checkout
+Code: store.py::Store.save
+Potential impact: discount.py::apply_discount --calls--> cart.py::Cart.total
+Potential impact: mod::cart.py --contains--> cart.py::Cart
+Potential impact: mod::cart.py --contains--> cart.py::Cart.add
+Potential impact: mod::cart.py --contains--> cart.py::Cart.total
+Potential impact: mod::discount.py --contains--> discount.py::apply_discount
+Potential impact: mod::queue.py --contains--> queue.py::FakeQueue.sent
+Potential impact: mod::service.py --contains--> service.py::build_order
+Potential impact: mod::service.py --contains--> service.py::checkout
+Potential impact: mod::store.py --contains--> store.py::Store.save
+Potential impact: mod::tests/test_discount.py --imports--> mod::cart.py
+Potential impact: mod::tests/test_discount.py --imports--> mod::discount.py
+Potential impact: mod::tests/test_discount.py --contains--> tests/test_discount.py::test_discount_applied
+Potential impact: mod::tests/test_discount.py --contains--> tests/test_discount.py::test_discount_never_negative
+Potential impact: mod::tests/test_discount.py --contains--> tests/test_discount.py::test_negative_percentage_rejected
+Potential impact: mod::tests/test_flow.py --imports--> mod::cart.py
+Potential impact: mod::tests/test_flow.py --imports--> mod::queue.py
+Potential impact: mod::tests/test_flow.py --imports--> mod::service.py
+Potential impact: mod::tests/test_flow.py --imports--> mod::store.py
+Potential impact: mod::tests/test_flow.py --contains--> tests/test_flow.py::_run
+Potential impact: mod::tests/test_flow.py --contains--> tests/test_flow.py::test_checkout_total
+Potential impact: mod::tests/test_flow.py --contains--> tests/test_flow.py::test_order_ids_unique
+Potential impact: mod::tests/test_flow.py --contains--> tests/test_flow.py::test_order_persisted
+Potential impact: mod::tests/test_flow.py --contains--> tests/test_flow.py::test_order_saved_event_has_persisted_id
+Potential impact: mod::tests/test_flow.py --contains--> tests/test_flow.py::test_receipt_delivered
+Potential impact: mod::tests/test_flow.py --contains--> tests/test_flow.py::test_receipt_matches_order
+Potential impact: service.py::build_order --calls--> cart.py::Cart.total
+Potential impact: service.py::checkout --calls--> orders.py::emit_order_saved
+Potential impact: service.py::checkout --calls--> receipt.py::send_receipt
+Potential impact: service.py::checkout --calls--> service.py::build_order
+Potential impact: service.py::checkout --calls--> store.py::Store.save
+Potential impact: tests/test_discount.py::test_discount_applied --calls--> cart.py::Cart.add
+Potential impact: tests/test_discount.py::test_discount_applied --calls--> discount.py::apply_discount
+Potential impact: tests/test_discount.py::test_discount_never_negative --calls--> cart.py::Cart.add
+Potential impact: tests/test_discount.py::test_discount_never_negative --calls--> discount.py::apply_discount
+Potential impact: tests/test_discount.py::test_negative_percentage_rejected --calls--> cart.py::Cart.add
+Potential impact: tests/test_discount.py::test_negative_percentage_rejected --calls--> discount.py::apply_discount
+Potential impact: tests/test_flow.py::_run --calls--> cart.py::Cart.add
+Potential impact: tests/test_flow.py::_run --calls--> service.py::checkout
+Potential impact: tests/test_flow.py::test_checkout_total --calls--> tests/test_flow.py::_run
+Potential impact: tests/test_flow.py::test_order_ids_unique --calls--> cart.py::Cart.add
+Potential impact: tests/test_flow.py::test_order_ids_unique --calls--> service.py::checkout
+Potential impact: tests/test_flow.py::test_order_persisted --calls--> tests/test_flow.py::_run
+Potential impact: tests/test_flow.py::test_order_saved_event_has_persisted_id --calls--> queue.py::FakeQueue.sent
+Potential impact: tests/test_flow.py::test_order_saved_event_has_persisted_id --calls--> tests/test_flow.py::_run
+Potential impact: tests/test_flow.py::test_receipt_delivered --calls--> queue.py::FakeQueue.sent
+Potential impact: tests/test_flow.py::test_receipt_delivered --calls--> tests/test_flow.py::_run
+Potential impact: tests/test_flow.py::test_receipt_matches_order --calls--> queue.py::FakeQueue.sent
+Potential impact: tests/test_flow.py::test_receipt_matches_order --calls--> tests/test_flow.py::_run
+
+Persistent reasoning is enabled. Reasoning remains proposed until evidence supports it.
+Optional tool:
+  {"tool":"record_decision","args":{"text":"<decision and why>","refs":["<file or file::symbol>"]}}
+Use validated file/symbol references in declare_claim's anchor (or optional refs).
+At meaningful completion, if important reasoning has not already been recorded,
+use finish_subtask's summary for a short reasoning checkpoint: what changed, why,
+assumptions, and verification limits. Include optional refs with code entities.
