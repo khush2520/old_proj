@@ -47,13 +47,15 @@ class Config:
     no_gates: bool = False
     allow_open_claims: bool = False
     quiet: bool = False
+    memory: str = "off"
+    context_budget: int = 8000
 
 
 def _copy(src: str, dst: str):
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(src, dst, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns(
-                        "__pycache__", "*.pyc", ".pytest_cache", ".git"))
+                        "__pycache__", "*.pyc", ".pytest_cache", ".git", ".gatekeeper"))
 
 
 def _apply(root: str, patches):
@@ -212,7 +214,10 @@ def run(scenario_name: str, cfg: Config) -> dict:
               provider=cfg.provider, model=cfg.model)
 
     # OBSERVE -------------------------------------------------------------
-    graph = build(ws)
+    mode = os.environ.get("GATEKEEPER_MEMORY", cfg.memory)
+    memory_db = os.path.join(root, ".gatekeeper", "build" if scenario_name in BUILD_SCENARIOS else "debug",
+                             "plain" if cfg.no_gates else "gated", scenario_name, "graph.db")
+    graph = build(ws, memory_db) if mode != "off" else build(ws)
     trace.log("graph", nodes=len(graph.nodes), edges=len(graph.edges),
               claims=[{"id": c.id, "text": c.text, "kind": c.kind,
                        "falsifier": c.falsifier, "status": c.status,
@@ -222,10 +227,16 @@ def run(scenario_name: str, cfg: Config) -> dict:
 
     rc, out = failure_mod.run_pytest(ws, fail_fast=True)
     failure = failure_mod.parse(out, ws)
+    if mode != "off":
+        graph.event("failure", passed=rc == 0, details=failure)
     trace.log("failure", **{k: failure[k] for k in
                             ("test", "exception", "message", "frames", "signature")})
     log("failure", f"{failure.get('exception')}: {failure.get('message')}")
     if rc == 0:
+        if mode != "off":
+            graph.event("verification", passed=True, source="initial_suite")
+            graph.event("verdict", status="no_failure")
+            graph.close()
         trace.save()
         return {"scenario": scenario_name, "status": "no_failure", "trace": trace}
 
@@ -255,7 +266,8 @@ def run(scenario_name: str, cfg: Config) -> dict:
     gate = Gate(protect_tests=not cfg.no_gates, allow_open_claims=cfg.allow_open_claims,
                 strict_edits=not cfg.no_gates)
     rt = Runtime(ws=ws, gate=gate, state="FIX", probes=probes,
-                 declared=[], log=lambda kind, **kw: trace.log(kind, **kw))
+                 declared=[], log=lambda kind, **kw: trace.log(kind, **kw),
+                 memory=graph if mode != "off" else None, memory_mode=mode, context_budget=cfg.context_budget)
 
     script = scenario.get("script", []) if cfg.provider == "scripted" else None
     provider = build_provider(cfg.provider, script=script, model=cfg.model)
@@ -264,6 +276,8 @@ def run(scenario_name: str, cfg: Config) -> dict:
         {"role": "system", "content": SYSTEM + "\n" + TOOL_DOC},
         {"role": "user", "content": _evidence(scenario, failure, candidates, probes, ws)},
     ]
+
+    messages[1]["content"] += rt.context(scenario["story"])
 
     turn = -1
     for turn in range(cfg.max_turns):
@@ -305,6 +319,7 @@ def run(scenario_name: str, cfg: Config) -> dict:
     # VERIFY --------------------------------------------------------------
     rc2, out2 = failure_mod.run_pytest(ws)
     after = failure_mod.parse(out2, ws)
+    rt.verification(rc2 == 0, source="independent_final_suite", output=out2[-4000:])
     trace.log("verify", passed=rc2 == 0, exception=after.get("exception"),
               test=after.get("test"))
 
@@ -343,6 +358,9 @@ def run(scenario_name: str, cfg: Config) -> dict:
     trace.log("result", status=result["status"], verified=rc2 == 0,
               seconds=result["seconds"], gate_blocks=len(gate.blocks),
               open_claims=len(open_claims))
+    if rt.memory:
+        rt.memory.event("verdict", status=result["status"], verified=rc2 == 0)
+        rt.memory.close()
     trace.save()
     return result
 
@@ -422,9 +440,14 @@ def run_build(scenario_name: str, cfg: Config) -> dict:
     trace.log("start", mode="build", scenario=scenario_name,
               story=scenario["story"], provider=cfg.provider)
 
-    graph = build(ws)
+    mode = os.environ.get("GATEKEEPER_MEMORY", cfg.memory)
+    memory_db = os.path.join(root, ".gatekeeper", "build" if scenario_name in BUILD_SCENARIOS else "debug",
+                             "plain" if cfg.no_gates else "gated", scenario_name, "graph.db")
+    graph = build(ws, memory_db) if mode != "off" else build(ws)
     rc, out = failure_mod.run_pytest(ws, fail_fast=True)
     failure = failure_mod.parse(out, ws)
+    if mode != "off":
+        graph.event("failure", passed=rc == 0, details=failure)
     trace.log("failure", **{k: failure[k] for k in
                             ("test", "exception", "message", "frames", "signature")})
     log("failure", f"{failure.get('exception')}: {failure.get('message')}")
@@ -432,7 +455,8 @@ def run_build(scenario_name: str, cfg: Config) -> dict:
     gate = Gate(protect_tests=not cfg.no_gates, allow_open_claims=True,
                 enforce_claims=not cfg.no_gates, strict_edits=not cfg.no_gates)
     rt = Runtime(ws=ws, gate=gate, state="BUILD", declared=[],
-                 log=lambda kind, **kw: trace.log(kind, **kw))
+                 log=lambda kind, **kw: trace.log(kind, **kw),
+                 memory=graph if mode != "off" else None, memory_mode=mode, context_budget=cfg.context_budget)
     provider = build_provider(cfg.provider, script=scenario.get("script")
                               if cfg.provider == "scripted" else None,
                               model=cfg.model)
@@ -454,6 +478,8 @@ def run_build(scenario_name: str, cfg: Config) -> dict:
             + "Implement the feature. Declare the claim it relies on first."
         )},
     ]
+
+    messages[1]["content"] += rt.context(scenario["story"])
 
     turn = -1
     for turn in range(cfg.max_turns):
@@ -496,6 +522,7 @@ def run_build(scenario_name: str, cfg: Config) -> dict:
             continue
 
     rc2, out2 = failure_mod.run_pytest(ws)
+    rt.verification(rc2 == 0, source="independent_final_suite", output=out2[-4000:])
     trace.log("verify", passed=rc2 == 0)
 
     for i, d in enumerate(rt.declared):
@@ -528,5 +555,8 @@ def run_build(scenario_name: str, cfg: Config) -> dict:
     }
     trace.log("result", status=result["status"], verified=rc2 == 0,
               gate_blocks=len(gate.blocks))
+    if rt.memory:
+        rt.memory.event("verdict", status=result["status"], verified=rc2 == 0)
+        rt.memory.close()
     trace.save()
     return result

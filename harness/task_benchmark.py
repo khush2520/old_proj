@@ -13,6 +13,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 from pathlib import Path
 
 from .benchmark import (
@@ -46,7 +47,7 @@ def _task_files(task_dir: str, acceptance_dir: str, task_id: str) -> tuple[str, 
 def _prepare_workspace(repo: str, workspace: str, acceptance_path: str,
                        task_id: str, model: str | None = None) -> str:
     shutil.copytree(repo, workspace, ignore=shutil.ignore_patterns(
-        ".git", "__pycache__", "*.pyc", ".pytest_cache", "*.egg-info"
+        ".git", "__pycache__", "*.pyc", ".pytest_cache", "*.egg-info", ".gatekeeper"
     ))
     config = {
         "$schema": "https://opencode.ai/config.json",
@@ -129,6 +130,7 @@ def _run_task_agent(workspace: str, model: str | None, task: str, failure: dict,
         declared=[],
     )
     prompt = _task_prompt(task, failure, workspace, evidence)
+
     if agent == "codex":
         result = _run_codex(
             workspace, model, prompt, timeout, runtime, max_turns,
@@ -143,6 +145,8 @@ def _run_task_agent(workspace: str, model: str | None, task: str, failure: dict,
         result = _run_opencode(workspace, model, prompt, timeout, runtime, max_turns)
     result["gate_blocks"] = list(gate.blocks)
     result["declared_claims"] = list(runtime.declared)
+    if runtime.memory:
+        runtime.memory.close()
     return result
 
 
@@ -164,6 +168,7 @@ def _codex_text(output: str) -> str:
 def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
                runtime: Runtime, max_turns: int,
                reasoning_effort: str | None = None) -> dict:
+    prompt += runtime.context(prompt)
     started = time.monotonic()
     history = []
     raw_outputs = []
@@ -276,11 +281,11 @@ def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
     }
 
 
-def _ollama_tools() -> list[dict]:
+def _ollama_tools(memory=False) -> list[dict]:
     string_properties = lambda *names: {
         name: {"type": "string"} for name in names
     }
-    return [
+    tools = [
         {"type": "function", "function": {
             "name": "read_file", "description": "Read a repository file.",
             "parameters": {"type": "object", "properties": string_properties("path"),
@@ -331,11 +336,36 @@ def _ollama_tools() -> list[dict]:
                            "required": ["summary"]},
         }},
     ]
+    if memory:
+        tools.append({"type": "function", "function": {
+            "name": "record_decision", "description": "Record architectural reasoning as proposed.",
+            "parameters": {"type": "object", "properties": {
+                "text": {"type": "string"},
+                "refs": {"type": "array", "items": {"type": "string"}},
+            }, "required": ["text", "refs"]},
+        }})
+        tools[-2]["function"]["parameters"]["properties"]["refs"] = {
+            "type": "array", "items": {"type": "string"}}
+    return tools
+
 
 
 def _run_ollama(workspace: str, model: str, prompt: str, timeout: int,
                 runtime: Runtime, max_turns: int,
                 reasoning_effort: str) -> dict:
+    host = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+    if "://" not in host:
+        host = "http://" + host
+    cloud = urllib.parse.urlparse(host).hostname == "ollama.com"
+    api_key = os.environ.get("OLLAMA_API_KEY")
+    if cloud and not api_key:
+        raise ValueError("Direct Ollama Cloud access requires OLLAMA_API_KEY in the environment")
+    headers = {"Content-Type": "application/json"}
+    if cloud:
+        if urllib.parse.urlparse(host).scheme != "https":
+            raise ValueError("Direct Ollama Cloud access requires HTTPS")
+        headers["Authorization"] = "Bearer " + api_key
+    prompt += runtime.context(prompt)
     started = time.monotonic()
     messages = [
         {
@@ -349,7 +379,7 @@ def _run_ollama(workspace: str, model: str, prompt: str, timeout: int,
         },
         {"role": "user", "content": prompt},
     ]
-    tools = _ollama_tools()
+    tools = _ollama_tools(runtime.memory_mode == "reasoning")
     observations = []
     stderr_outputs = []
     tool_calls = input_tokens = output_tokens = 0
@@ -365,9 +395,9 @@ def _run_ollama(workspace: str, model: str, prompt: str, timeout: int,
             "stream": False,
         }
         request = urllib.request.Request(
-            "http://localhost:11434/api/chat",
+            host + "/api/chat",
             data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:

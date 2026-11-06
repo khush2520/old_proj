@@ -22,6 +22,53 @@ class Runtime:
     declared: list = field(default_factory=list)
     log: object = None
 
+    memory: object = None
+    memory_mode: str | None = None
+    context_budget: int = 8000
+
+    def __post_init__(self):
+        self.memory_mode = self.memory_mode or os.environ.get("GATEKEEPER_MEMORY", "off")
+        if self.memory_mode not in ("off", "code", "reasoning"):
+            raise ValueError("GATEKEEPER_MEMORY must be off, code, or reasoning")
+        if self.memory is None and self.memory_mode != "off":
+            from .graph import build
+            self.memory = build(self.ws, os.path.join(self.ws, ".gatekeeper", "graph.db"))
+
+        if self.memory:
+            for result in self.probes:
+                self.memory.event("probe", **result)
+
+    def context(self, task):
+        if self.memory is None:
+            return ""
+        from .context import retrieve
+        self.memory.sync()
+        self.memory.event("task", text=task)
+        text, metrics = retrieve(self.memory, task, self.context_budget,
+                                 self.memory_mode == "reasoning")
+        self.emit("context", **metrics)
+        self.memory.event("context", **metrics)
+        return "\n\n" + text + ("\n\n" + MEMORY_DOC if self.memory_mode == "reasoning" else "")
+
+    def edited(self):
+        if self.memory:
+            changed = self.memory.sync()
+            self.emit("graph_update", changed=changed)
+
+    def verification(self, passed, selector=None, **details):
+        if self.memory:
+            self.memory.sync()
+            if passed and details.get("source") == "independent_final_suite":
+                self.memory.support_tests(selector)
+            self.memory.event("verification", passed=passed, selector=selector,
+                              records=[r["id"] for r in self.memory.records()], **details)
+
+    def checkpoint(self, args):
+        if self.memory and self.memory_mode == "reasoning":
+            current = [r for r in self.memory.records() if r["session"] == self.memory.session]
+            if not current and args.get("summary"):
+                self.memory.record(args["summary"], "summary", args.get("refs", []))
+
     def emit(self, kind: str, **kw):
         if self.log:
             self.log(kind, **kw)
@@ -156,6 +203,7 @@ def execute(action: dict, rt: Runtime) -> tuple[bool, str]:
                     )
                 os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
                 open(path, "w", encoding="utf-8").write(args.get("content", ""))
+                rt.edited()
                 return True, f"wrote {rel} ({len(args.get('content', ''))} bytes)"
             if name == "replace_function":
                 try:
@@ -163,6 +211,7 @@ def execute(action: dict, rt: Runtime) -> tuple[bool, str]:
                                              args.get("source", ""))
                 except (ValueError, SyntaxError) as exc:
                     return False, str(exc)
+                rt.edited()
                 return True, f"replaced {qual} in {rel}"
             old, new = args.get("old", ""), args.get("new", "")
             if not old:
@@ -174,14 +223,26 @@ def execute(action: dict, rt: Runtime) -> tuple[bool, str]:
             if count > 1:
                 return False, f"'old' appears {count} times in {rel}; make it unique"
             open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
+            rt.edited()
             return True, f"edited {rel} (1 replacement)"
 
         if name == "run_tests":
             rc, out = failure_mod.run_pytest(rt.ws, args.get("selector"))
+            rt.verification(rc == 0, args.get("selector"), source="agent_test_tool")
             summary = "PASS" if rc == 0 else "FAIL"
             return True, f"{summary}\n" + out[-1500:]
 
+        if name == "record_decision":
+            if rt.memory and rt.memory_mode == "reasoning":
+                rid = rt.memory.record(args.get("text", ""), "decision", args.get("refs", []))
+                return True, f"decision recorded: {rid} (PROPOSED)"
+            return True, "persistent reasoning disabled"
+
         if name == "declare_claim":
+            if rt.memory and rt.memory_mode == "reasoning":
+                rt.memory.record(args.get("text", ""), args.get("kind", "assumes"),
+                                 [args.get("anchor", "")] + args.get("refs", []),
+                                 falsifier=args.get("falsifier"))
             rt.declared.append({
                 "text": args.get("text", ""),
                 "kind": args.get("kind", "assumes"),
@@ -191,6 +252,7 @@ def execute(action: dict, rt: Runtime) -> tuple[bool, str]:
             return True, f"claim recorded: {args.get('text', '')}"
 
         if name == "finish_subtask":
+            rt.checkpoint(args)
             return True, args.get("summary", "subtask finished")
 
         return False, f"unknown tool '{name}'"
@@ -227,3 +289,13 @@ Rules enforced by the harness, not by you:
   - tests/ is read-only; editing a test is rejected.
   - existing files cannot be rewritten wholesale; use replace_function.
 Replies must be a single JSON object and nothing else."""
+
+
+MEMORY_DOC = """Persistent reasoning is enabled. Reasoning remains proposed until evidence supports it.
+Optional tool:
+  {"tool":"record_decision","args":{"text":"<decision and why>","refs":["<file or file::symbol>"]}}
+Use validated file/symbol references in declare_claim's anchor (or optional refs).
+At meaningful completion, if important reasoning has not already been recorded,
+use finish_subtask's summary for a short reasoning checkpoint: what changed, why,
+assumptions, and verification limits. Include optional refs with code entities.
+"""

@@ -10,6 +10,7 @@ import ast
 import os
 import re
 import sqlite3
+import subprocess
 from dataclasses import dataclass, field
 
 CLAIM_RE = re.compile(
@@ -126,7 +127,7 @@ def _walk_py(root: str):
                 yield os.path.relpath(path, root).replace(os.sep, "/"), path
 
 
-def build(root: str, db_path: str = ":memory:") -> Graph:
+def _structure(root: str, db_path: str = ":memory:", files=None) -> Graph:
     root = os.path.abspath(root)
     con = sqlite3.connect(db_path)
     con.executescript(SCHEMA)
@@ -134,6 +135,8 @@ def build(root: str, db_path: str = ":memory:") -> Graph:
 
     parsed = []
     for rel, path in _walk_py(root):
+        if files is not None and rel not in files:
+            continue
         try:
             src = open(path, encoding="utf-8").read()
             tree = ast.parse(src)
@@ -256,3 +259,204 @@ def build(root: str, db_path: str = ":memory:") -> Graph:
                      c.file, c.line, c.mtime))
     con.commit()
     return graph
+
+
+# Persistent storage is opt-in; legacy in-memory graphs retain their semantics.
+import hashlib
+import json
+import time
+import uuid
+
+MEMORY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, hash TEXT, facts TEXT);
+CREATE TABLE IF NOT EXISTS reasoning (
+ id TEXT PRIMARY KEY, text TEXT, kind TEXT, refs TEXT, status TEXT, session TEXT
+);
+CREATE TABLE IF NOT EXISTS reasoning_metadata (id TEXT PRIMARY KEY, falsifier TEXT);
+CREATE TABLE IF NOT EXISTS requested_refs (id TEXT PRIMARY KEY, refs TEXT);
+CREATE TABLE IF NOT EXISTS events (
+ id INTEGER PRIMARY KEY, session TEXT, kind TEXT, payload TEXT
+);
+"""
+
+
+class PersistentGraph(Graph):
+    def __init__(self, root, db_path):
+        super().__init__()
+        self.root = os.path.abspath(root)
+        os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        self.con = sqlite3.connect(db_path)
+        self.con.executescript(SCHEMA + MEMORY_SCHEMA)
+        self.nodes = {row[0]: dict(zip(("id", "kind", "name", "file", "line", "mtime"), row))
+                      for row in self.con.execute("SELECT * FROM nodes")}
+        self.edges = list(self.con.execute("SELECT * FROM edges"))
+        self.session = uuid.uuid4().hex
+        self.sync()
+
+    def event(self, kind, **payload):
+        self.con.execute("INSERT INTO events(session,kind,payload) VALUES (?,?,?)",
+                         (self.session, kind, json.dumps(payload, default=str)))
+        self.con.commit()
+
+    def sync(self):
+        started = time.monotonic()
+        old = {p: (h, json.loads(f)) for p, h, f in
+               self.con.execute("SELECT path,hash,facts FROM files")}
+        current = {}
+        changed = set()
+        for rel, path in _walk_py(self.root):
+            digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
+            if rel in old and old[rel][0] == digest:
+                current[rel] = old[rel][1]
+                continue
+            changed.add(rel)
+            partial = _structure(self.root, files={rel})
+            # Store unresolved call names so global resolution can be refreshed
+            # without reparsing unchanged files.
+            calls, imports = [], []
+            try:
+                tree = ast.parse(open(path, encoding="utf-8").read())
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.Import, ast.ImportFrom)):
+                        names = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                                 else [node.module or ""])
+                        imports.extend(names)
+                for nid, meta in partial.nodes.items():
+                    if meta["kind"] != "function":
+                        continue
+                    fn = next(n for n in ast.walk(tree) if isinstance(
+                        n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.lineno == meta["line"])
+                    for n in ast.walk(fn):
+                        if isinstance(n, ast.Call):
+                            name = (n.func.id if isinstance(n.func, ast.Name) else
+                                    n.func.attr if isinstance(n.func, ast.Attribute) else None)
+                            if name:
+                                calls.append((nid, name))
+            except (SyntaxError, UnicodeDecodeError):
+                pass
+            facts = dict(nodes=partial.nodes, calls=calls, imports=imports,
+                         claims=[vars(c) for c in partial.claims])
+            partial.con.close()
+            current[rel] = facts
+            self.con.execute("INSERT OR REPLACE INTO files VALUES (?,?,?)",
+                             (rel, digest, json.dumps(facts)))
+        changed.update(set(old) - set(current))
+        for rel in set(old) - set(current):
+            self.con.execute("DELETE FROM files WHERE path=?", (rel,))
+        # Impact follows the previous graph, including callers and importers.
+        affected = {nid for nid, m in self.nodes.items() if m["file"] in changed}
+        for _ in range(2):
+            previous = set(affected)
+            affected.update(s for s, d, k in self.edges if d in previous)
+        self.nodes, self.edges, self.claims, self._adj = {}, [], [], {}
+        for facts in current.values():
+            self.nodes.update(facts["nodes"])
+            self.claims.extend(Claim(**c) for c in facts["claims"])
+        functions = {}
+        modules = {}
+        for nid, m in self.nodes.items():
+            if m["kind"] == "function":
+                functions.setdefault(m["name"].split(".")[-1], []).append(nid)
+            if m["kind"] == "module":
+                modules[m["file"].removesuffix(".py").replace("/", ".")] = nid
+            else:
+                self.edges.append(("mod::" + m["file"], nid, "contains"))
+        for rel, facts in current.items():
+            for src, name in facts["calls"]:
+                targets = functions.get(name, [])
+                if len(targets) == 1 and targets[0] != src:
+                    self.edges.append((src, targets[0], "calls"))
+            for name in facts["imports"]:
+                if name in modules:
+                    self.edges.append(("mod::" + rel, modules[name], "imports"))
+        self.edges = sorted(set(self.edges))
+        for rid, refs in self.con.execute("SELECT id,refs FROM reasoning"):
+            refs = json.loads(refs)
+            if any(r in affected or self.nodes.get(r, {}).get("file") in changed
+                   or r.removeprefix("mod::") in changed for r in refs):
+                self.con.execute("UPDATE reasoning SET status='STALE' WHERE id=?", (rid,))
+        self.con.execute("DELETE FROM nodes")
+        self.con.execute("DELETE FROM edges")
+        self.con.execute("DELETE FROM claims")
+        self.con.executemany("INSERT INTO nodes VALUES (?,?,?,?,?,?)", [
+            tuple(m[k] for k in ("id", "kind", "name", "file", "line", "mtime"))
+            for m in self.nodes.values()])
+        self.con.executemany("INSERT INTO edges VALUES (?,?,?)", self.edges)
+        self.con.executemany("INSERT INTO claims VALUES (?,?,?,?,?,?,?,?,?)", [
+            tuple(vars(c).values()) for c in self.claims])
+        for rid, refs in self.con.execute("SELECT id,refs FROM requested_refs"):
+            validated = self.resolve(json.loads(refs))
+            self.con.execute("UPDATE reasoning SET refs=? WHERE id=?", (json.dumps(validated), rid))
+        git_diff = []
+        if os.path.exists(os.path.join(self.root, ".git")):
+            try:
+                result = subprocess.run(["git", "-C", self.root, "diff", "--name-status", "HEAD", "--"],
+                                        capture_output=True, text=True, timeout=5, check=False)
+                if result.returncode == 0:
+                    git_diff = result.stdout.splitlines()
+            except (OSError, subprocess.TimeoutExpired):
+                pass  # Hashes remain authoritative, including untracked files.
+        self.event("graph_update", changed=sorted(changed), git_diff=git_diff,
+                   seconds=time.monotonic() - started, entities=len(self.nodes))
+        return sorted(changed)
+
+    def resolve(self, refs):
+        validated = []
+        for ref in refs:
+            if ref in self.nodes:
+                validated.append(ref)
+            elif "mod::" + ref in self.nodes:
+                validated.append("mod::" + ref)
+            else:
+                matches = [n for n, m in self.nodes.items() if m["name"] == ref or
+                           m["file"].removesuffix(".py").replace("/", ".") + "." + m["name"] == ref]
+                if len(matches) == 1:
+                    validated.extend(matches)
+        return sorted(set(validated))
+
+    def record(self, text, kind="assumes", refs=(), falsifier=None):
+        validated = self.resolve(refs)
+        rid = "R" + uuid.uuid4().hex[:12]
+        self.con.execute("INSERT INTO reasoning VALUES (?,?,?,?,?,?)",
+                         (rid, text, kind, json.dumps(validated), "PROPOSED", self.session))
+        self.con.execute("INSERT INTO requested_refs VALUES (?,?)", (rid, json.dumps(list(refs))))
+        self.con.execute("INSERT INTO reasoning_metadata VALUES (?,?)", (rid, falsifier))
+        self.event("reasoning", id=rid, kind_name=kind, refs=validated)
+        return rid
+
+    def records(self):
+        return [dict(id=i, text=t, kind=k, refs=json.loads(r), status=s, session=ss, falsifier=f)
+                for i, t, k, r, s, ss, f in self.con.execute(
+                    "SELECT r.*,m.falsifier FROM reasoning r LEFT JOIN reasoning_metadata m ON r.id=m.id ORDER BY r.rowid")]
+
+    def support_tests(self, selector=None):
+        tests = [nid for nid, m in self.nodes.items() if m["kind"] == "function"
+                 and m["name"].split(".")[-1].startswith("test_")
+                 and (not selector or selector.split("::")[0] == m["file"])
+                 and (not selector or "::" not in selector or selector.split("::")[-1] == m["name"])]
+        reachable = {}
+        for test in tests:
+            seen = {test}
+            for _ in range(4):
+                previous = set(seen)
+                seen.update(d for s, d, k in self.edges if k == "calls" and s in previous)
+            reachable[test] = seen
+        for r in self.records():
+            if r["session"] != self.session or r["status"] != "PROPOSED" or r["kind"] in ("decision", "summary"):
+                continue
+            refs = set(r["refs"])
+            refs.update(d for s, d, k in self.edges if s in refs and k == "contains")
+            reached = [t for t in tests if reachable[t] & refs]
+            if reached:
+                self.con.execute("UPDATE reasoning SET status='SUPPORTED' WHERE id=?", (r["id"],))
+                self.event("claim_status", id=r["id"], status="SUPPORTED", tests=reached,
+                           limitation="static reachability and passing tests, not semantic proof")
+
+    def close(self):
+        self.con.close()
+
+
+def build(root: str, db_path: str = ":memory:") -> Graph:
+    if db_path != ":memory:":
+        return PersistentGraph(root, db_path)
+    return _structure(root)

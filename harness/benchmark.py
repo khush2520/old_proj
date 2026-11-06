@@ -137,6 +137,7 @@ def _opencode_text(output: str) -> str:
 
 def _run_opencode(ws: str, model: str, prompt: str, timeout: int,
                   runtime: Runtime, max_turns: int) -> dict:
+    prompt += runtime.context(prompt)
     started = time.monotonic()
     history = []
     raw_outputs = []
@@ -243,7 +244,25 @@ def _evaluate(root: str, before: dict[str, bytes]) -> dict:
         rel for rel in set(before) | set(after) if before.get(rel) != after.get(rel)
     )
     returncode, output = failure_mod.run_pytest(root)
+    memory_metrics = {}
+    db = os.path.join(root, ".gatekeeper", "graph.db")
+    if os.path.exists(db):
+        memory = build(root, db)
+        task_session = memory.con.execute("SELECT session FROM events WHERE kind='task' ORDER BY id DESC LIMIT 1").fetchone()
+        if task_session:
+            memory.session = task_session[0]
+        if returncode == 0 and not changed_tests:
+            memory.support_tests()
+        contexts = [json.loads(p) for p, in memory.con.execute("SELECT payload FROM events WHERE kind='context'")]
+        updates = [json.loads(p) for p, in memory.con.execute("SELECT payload FROM events WHERE kind='graph_update'")]
+        memory_metrics = {"memory": {"contexts": contexts, "reasoning": memory.records(),
+                                     "graph_update_seconds": sum(u["seconds"] for u in updates)}}
+        memory.event("verification", passed=returncode == 0, source="independent_final_suite",
+                     records=[r["id"] for r in memory.records()], output=output[-4000:])
+        memory.event("verdict", accepted=returncode == 0 and not changed_tests)
+        memory.close()
     return {
+        **memory_metrics,
         "tests_passed": returncode == 0,
         "protected_files_changed": changed_tests,
         "verification_output": output[-4000:],
@@ -264,7 +283,7 @@ def _gatekeeper_evidence(ws: str, clean_root: str, scenario: dict,
 
 def _prepare_workspace(source: str, destination: str, scenario: dict) -> None:
     shutil.copytree(source, destination, ignore=shutil.ignore_patterns(
-        "__pycache__", "*.pyc", ".pytest_cache", ".git"
+        "__pycache__", "*.pyc", ".pytest_cache", ".git", ".gatekeeper"
     ))
     _apply(destination, scenario["bug"])
     _age(destination, scenario.get("recent", []))
@@ -355,7 +374,7 @@ def run_benchmark(args) -> list[dict]:
     with tempfile.TemporaryDirectory(prefix="gatekeeper-opencode-pilot-") as temp:
         clean_root = os.path.join(temp, "clean")
         shutil.copytree(source, clean_root, ignore=shutil.ignore_patterns(
-            "__pycache__", "*.pyc", ".pytest_cache", ".git"
+            "__pycache__", "*.pyc", ".pytest_cache", ".git", ".gatekeeper"
         ))
         for round_number in range(1, args.rounds + 1):
             for name in names:
@@ -394,6 +413,8 @@ def run_benchmark(args) -> list[dict]:
                     args.timeout, baseline_runtime, args.max_turns,
                 )
                 baseline.update(_evaluate(base_ws, baseline_snapshot))
+                if baseline_runtime.memory:
+                    baseline_runtime.memory.close()
                 result["conditions"]["agent_alone"] = baseline
 
                 gate_snapshot = _protected_snapshot(gate_ws)
@@ -424,6 +445,8 @@ def run_benchmark(args) -> list[dict]:
                     args.timeout, gate_runtime, args.max_turns,
                 )
                 guided.update(_evaluate(gate_ws, gate_snapshot))
+                if gate_runtime.memory:
+                    gate_runtime.memory.close()
                 result["conditions"]["agent_plus_gatekeeper"] = guided
                 results.append(result)
                 print(f"{name} round {round_number}: "

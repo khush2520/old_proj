@@ -307,3 +307,81 @@ it:
 3. Learn the falsifier: diff the claim against the last commit that touched it.
 4. Calibrate ranking on 40–60 labelled multi-component failures.
 5. Report the A/B/C table from `make ablation` on a real corpus, not 3 planted bugs.
+
+## Persistent repository memory (opt-in)
+
+The existing commands default to memory off. Enable a persistent code graph or
+code plus reasoning without changing providers, policies, or verification:
+
+```bash
+python3 -m harness.run --scenario all --memory code
+python3 -m harness.run --task build --scenario discount --memory reasoning --context-budget 8000
+# Repeat to retrieve history from the previous session:
+python3 -m harness.run --task build --scenario discount --memory reasoning --context-budget 8000
+# Deterministic demonstration in two separate processes, temporary workspace:
+python3 -m harness.memory_demo
+```
+
+Demo memory lives at `.gatekeeper/{debug,build}/{gated,plain}/<scenario>/graph.db`
+under `--root`, independently of the disposable demo workspaces. The demos still
+reset source to their starting scenario each run; that reset can stale previous
+assumptions. The two-process demonstration asserts persisted history, staleness,
+and two independent passing verification events. Tests additionally capture the
+actual initial scripted-agent prompt to confirm historical context delivery.
+Scripted runs demonstrate harness behavior, not model comprehension or use.
+
+For GateKeeper-managed OpenCode, Codex, and Ollama benchmark runs:
+
+```bash
+GATEKEEPER_MEMORY=reasoning gatekeeper run --agent opencode \
+  --model ollama/qwen2.5-coder:3b --scenario all --rounds 1
+GATEKEEPER_MEMORY=code make task-pilot
+```
+
+`GATEKEEPER_MEMORY=off|code|reasoning` also applies to the regular runner and takes
+precedence over `--memory`. Benchmark databases live inside each isolated arm's
+workspace at `.gatekeeper/graph.db`. Source memory is excluded from benchmark
+copies; arms, tasks, and rounds never share history. Benchmark workspaces retain
+the existing temporary lifecycle, so use regular managed repository runtimes
+for cross-session memory. Live pilot commands still require their existing
+external CLIs, model services, and task fixtures.
+
+`harness.graph.build(repo, db_path)` reopens persistent graphs; the default
+`build(repo)` remains in memory. `Runtime(repo, gate, memory_mode="reasoning")`
+automatically uses `<repo>/.gatekeeper/graph.db`. Its `context(task)` is inserted
+by the existing prompt paths. Hash comparisons parse only changed Python files;
+SQLite stores per-file AST facts and refreshes global edges, including removed
+symbols and files. Calls retain the existing unique-name heuristic. Imports
+are static, repository-local absolute module dependencies; dynamic imports and
+runtime dispatch are not resolved. Full hash scanning and edge resolution run
+after edits, so this MVP does not claim large-repository indexing performance.
+
+`declare_claim` records assumptions, and `record_decision` records optional
+architectural reasoning. References accept `file.py`, `file.py::symbol`, or an
+unambiguous dotted symbol. Unresolved references remain unlinked until an index
+update validates them. Records start `PROPOSED`; affected records become `STALE`.
+Passing independent tests can mark a current-session assumption `SUPPORTED`
+when the static call graph connects a passing test to its referenced code.
+This is bounded test evidence, not semantic proof. Decisions stay proposed;
+no agent operation marks records verified. Existing probe/verification gates
+still determine whether the task closes.
+
+The normal `finish_subtask` call requests a short reasoning summary with optional
+`refs`. If the agent has recorded no reasoning in the session, this existing
+completion call supplies one checkpoint; no additional model call is made.
+Code-only mode omits semantic memory. The three modes provide independent
+settings for future no-memory/code-only/code-plus-reasoning evaluations.
+
+Context uses lexical matching, two-hop graph expansion, linked reasoning and
+suite evidence. `--context-budget` bounds UTF-8 bytes as a conservative token
+upper bound, avoiding a tokenizer dependency; actual model tokens may be lower.
+SQLite events log that bound, retrieved entities, index duration, reasoning,
+tests, probes, and verdicts. Existing JSONL traces include context metrics and
+edit updates. Suite evidence is labeled as such and does not prove every linked
+claim. No plugin, daemon, MCP server, new model, or heavyweight package is added.
+
+For direct Ollama Cloud access without a local Ollama server, configure
+`OLLAMA_HOST=https://ollama.com` and `OLLAMA_API_KEY` in the environment, then
+use the native `--agent ollama --model beam:cloud` task runner above. The key is
+sent only to the HTTPS Ollama Cloud endpoint. The default remains the local
+server at `http://localhost:11434`.

@@ -28,6 +28,8 @@ def main(argv=None):
                     help="ablation: plain agent loop")
     ap.add_argument("--allow-open-claims", action="store_true")
     ap.add_argument("--json", action="store_true", help="print machine-readable summary")
+    ap.add_argument("--memory", choices=["off", "code", "reasoning"], default="off")
+    ap.add_argument("--context-budget", type=int, default=8000)
     args = ap.parse_args(argv)
 
     debug_names = list(SCENARIOS)
@@ -45,7 +47,7 @@ def main(argv=None):
     cfg = Config(root=args.root, provider=args.provider, model=args.model,
                  outdir=args.outdir, max_turns=args.max_turns,
                  no_probe=args.no_probe, no_gates=args.no_gates,
-                 allow_open_claims=args.allow_open_claims)
+                 allow_open_claims=args.allow_open_claims, memory=args.memory, context_budget=args.context_budget)
 
     results = []
     for name in names:
