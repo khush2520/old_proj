@@ -83,3 +83,26 @@ selector lists. Counts in the report are selector counts, not counts of
 individual parametrized pytest cases. A task passes only if the agent exits
 successfully, both final selector runs pass, and protected tests remain
 unchanged. Five paired tasks are not enough for a significance claim.
+
+## Repeatable sequential check with another coding agent
+
+For the sample repo plus Matplotlib, use the combined script:
+
+```sh
+./.venv/bin/python scripts/check_harness.py --agent codex \
+  --model gpt-6.1-sol --reasoning-effort medium \
+  --environment-dir swebench-lite-host-fixed/environments
+```
+
+It runs A without GateKeeper, B with GateKeeper, then writes the comparison before
+advancing from the fifth-most-recent dataset row to the newest. Change `--agent`
+to `opencode`, `claude`, or `ollama` and provide the corresponding `--model`.
+Use `--dry-run` to inspect the plan without model calls. Full usage and result
+interpretation are in the README's “Recheck GateKeeper after changing it” section.
+
+The standalone Matplotlib runner also accepts additive options `--agent`,
+`--oldest-first`, `--run-order without-first`, `--environment-dir`,
+`--paired-check`, and `--memory reasoning`. Its original Ollama/newest-first/
+alternating defaults remain available. Host mode remains a non-official test
+environment. F2P partial improvement uses the actual pytest case summary, while
+selector counts remain recorded separately.

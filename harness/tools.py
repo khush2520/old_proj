@@ -60,13 +60,9 @@ class Runtime:
             self.emit("graph_update", changed=changed, path=path, tool=tool,
                       turn=self.current_turn)
 
-    def verification(self, passed, selector=None, **details):
+    def verification(self, passed, selector=None, *, test_results=(), **details):
         if self.memory:
-            self.memory.sync()
-            if passed and details.get("source") == "independent_final_suite":
-                self.memory.support_tests(selector)
-            self.memory.event("verification", passed=passed, selector=selector,
-                              records=[r["id"] for r in self.memory.records()], **details)
+            self.memory.record_verification(passed, selector, test_results=test_results, **details)
 
     def checkpoint(self, args):
         if self.memory and self.memory_mode == "reasoning":
@@ -232,11 +228,14 @@ def execute(action: dict, rt: Runtime) -> tuple[bool, str]:
             return True, f"edited {rel} (1 replacement)"
 
         if name == "run_tests":
+            test_results = []
             if rt.test_runner:
                 rc, out = rt.test_runner(args.get("selector"), fail_fast=False)
             else:
-                rc, out = failure_mod.run_pytest(rt.ws, args.get("selector"))
-            rt.verification(rc == 0, args.get("selector"), source="agent_test_tool")
+                options = {"test_results": test_results} if rt.memory else {}
+                rc, out = failure_mod.run_pytest(rt.ws, args.get("selector"), **options)
+            rt.verification(rc == 0, args.get("selector"), test_results=test_results,
+                            source="agent_test_tool")
             summary = "PASS" if rc == 0 else "FAIL"
             return True, f"{summary}\n" + out[-1500:]
 

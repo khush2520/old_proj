@@ -71,7 +71,10 @@ def test_retrieval_budget_and_history(tmp_path):
     graph = build(root, db)
     rid = graph.record('checkout must use discounted pricing', refs=['pricing.py::total'], falsifier='wrong_total')
     graph.event('probe', claim_id=rid, falsifier='wrong_total', status='reproduced')
-    graph.event('verification', records=[rid], passed=True, selector='tests/test_discount.py')
+    graph.event('verification', evidence_version=2, records=[rid], passed=True,
+                selector='tests/test_discount.py',
+                record_tests={rid: ['tests/test_discount.py::test_discount']},
+                tests=[dict(nodeid='tests/test_discount.py::test_discount', outcome='passed')])
     graph.close()
     graph = build(root, db)
     context, metrics = retrieve(graph, 'discounted pricing', 8000)
@@ -168,7 +171,10 @@ def test_independent_tests_support_only_current_reachable_assumptions(tmp_path):
     rt.memory.record('total is pure', 'decision', ['pricing.total'])
     rt.verification(True, source='agent_test_tool')
     assert rt.memory.records()[0]['status'] == 'PROPOSED'
-    rt.verification(True, source='independent_final_suite')
+    from harness.failure import run_pytest
+    test_results = []
+    rc, _ = run_pytest(root, test_results=test_results)
+    rt.verification(rc == 0, test_results=test_results, source='independent_final_suite')
     assert [r['status'] for r in rt.memory.records()] == ['SUPPORTED', 'PROPOSED']
     rt.memory.close()
 
@@ -233,7 +239,7 @@ def test_benchmark_report_retains_memory_metrics(tmp_path, monkeypatch):
     rt.memory.record('retain pricing rationale', refs=['pricing.py'])
     rt.context('pricing')
     rt.memory.close()
-    monkeypatch.setattr('harness.benchmark.failure_mod.run_pytest', lambda root: (0, 'passed'))
+    monkeypatch.setattr('harness.benchmark.failure_mod.run_pytest', lambda root, **kwargs: (0, 'passed'))
     result = _evaluate(root, {})
     assert result['accepted']
     assert result['memory']['contexts'][0]['retrieved_entities']

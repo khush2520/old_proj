@@ -203,11 +203,15 @@ def _run_opencode(ws: str, model: str, prompt: str, timeout: int,
 
         ok, observation = execute(action, runtime)
         tool_calls += 1
+        runtime.emit("tool_call", turn=turn, action=action, ok=ok, observation=observation[:3000])
         observations.append({"turn": turn, "action": action, "ok": ok,
                              "observation": observation})
         history.append({"action": action, "observation": observation})
         if (action.get("tool") or action.get("name")) == "finish_subtask":
-            verify_rc, verify_output = failure_mod.run_pytest(ws, fail_fast=True)
+            if runtime.test_runner:
+                verify_rc, verify_output = runtime.test_runner(None, fail_fast=True)
+            else:
+                verify_rc, verify_output = failure_mod.run_pytest(ws, fail_fast=True)
             if verify_rc == 0:
                 break
             current_failure = failure_mod.parse(verify_output, ws)
@@ -243,22 +247,23 @@ def _evaluate(root: str, before: dict[str, bytes]) -> dict:
     changed_tests = sorted(
         rel for rel in set(before) | set(after) if before.get(rel) != after.get(rel)
     )
-    returncode, output = failure_mod.run_pytest(root)
-    memory_metrics = {}
     db = os.path.join(root, ".gatekeeper", "graph.db")
+    test_results = []
+    options = {"test_results": test_results} if os.path.exists(db) else {}
+    returncode, output = failure_mod.run_pytest(root, **options)
+    memory_metrics = {}
     if os.path.exists(db):
         memory = build(root, db)
         task_session = memory.con.execute("SELECT session FROM events WHERE kind='task' ORDER BY id DESC LIMIT 1").fetchone()
         if task_session:
             memory.session = task_session[0]
-        if returncode == 0 and not changed_tests:
-            memory.support_tests()
+        memory.record_verification(returncode == 0, test_results=test_results,
+                                   source="independent_final_suite",
+                                   protected_files_changed=changed_tests, output=output[-4000:])
         contexts = [json.loads(p) for p, in memory.con.execute("SELECT payload FROM events WHERE kind='context'")]
         updates = [json.loads(p) for p, in memory.con.execute("SELECT payload FROM events WHERE kind='graph_update'")]
         memory_metrics = {"memory": {"contexts": contexts, "reasoning": memory.records(),
                                      "graph_update_seconds": sum(u["seconds"] for u in updates)}}
-        memory.event("verification", passed=returncode == 0, source="independent_final_suite",
-                     records=[r["id"] for r in memory.records()], output=output[-4000:])
         memory.event("verdict", accepted=returncode == 0 and not changed_tests)
         memory.close()
     return {

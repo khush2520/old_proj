@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import os
+import json
 import re
 import subprocess
 import sys
+import tempfile
 
 FRAME_NATIVE = re.compile(r'File "([^"]+)", line (\d+), in (\w+)')
 FRAME_LONG = re.compile(r"^([\w./\\-]+\.py):(\d+): in (\w+)$")
@@ -14,13 +16,37 @@ EXC_NATIVE = re.compile(r"^([A-Za-z_][\w.]*(?:Error|Exception|Warning))(?::\s*(.
 
 
 def run_pytest(ws: str, test: str | None = None, timeout: int = 180,
-               fail_fast: bool = False):
+               fail_fast: bool = False, *, test_results: list | None = None):
     cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short"]
     if fail_fast:
         cmd.append("-x")
     if test:
         cmd.append(test)
-    proc = subprocess.run(cmd, cwd=ws, capture_output=True, text=True, timeout=timeout)
+    if test_results is None:
+        proc = subprocess.run(cmd, cwd=ws, capture_output=True, text=True, timeout=timeout)
+    else:
+        # An opt-in reporter captures exact node IDs and every test phase. A
+        # missing/interrupted report supplies no evidence; never infer passes
+        # from a green process exit or human-readable output.
+        test_results.clear()
+        with tempfile.TemporaryDirectory(prefix="gk-pytest-evidence-") as directory:
+            report = os.path.join(directory, "tests.json")
+            plugin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pytest_evidence.py")
+            bootstrap = (
+                "import runpy,sys,pytest; "
+                "plugin=runpy.run_path(sys.argv[1])['EvidencePlugin'](sys.argv[2]); "
+                "sys.exit(pytest.main(sys.argv[3:],plugins=[plugin]))"
+            )
+            # A same-size edit within one filesystem timestamp tick can otherwise
+            # reuse old Python/pytest bytecode and "verify" the previous source.
+            command = [sys.executable, "-X", "pycache_prefix=" + os.path.join(directory, "pycache"),
+                       "-c", bootstrap, plugin, report, *cmd[3:]]
+            proc = subprocess.run(command, cwd=ws, capture_output=True, text=True, timeout=timeout)
+            try:
+                with open(report, encoding="utf-8") as fh:
+                    test_results.extend(json.load(fh))
+            except (OSError, ValueError):
+                pass
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 

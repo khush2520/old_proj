@@ -360,11 +360,25 @@ after edits, so this MVP does not claim large-repository indexing performance.
 architectural reasoning. References accept `file.py`, `file.py::symbol`, or an
 unambiguous dotted symbol. Unresolved references remain unlinked until an index
 update validates them. Records start `PROPOSED`; affected records become `STALE`.
-Passing independent tests can mark a current-session assumption `SUPPORTED`
-when the static call graph connects a passing test to its referenced code.
-This is bounded test evidence, not semantic proof. Decisions stay proposed;
-no agent operation marks records verified. Existing probe/verification gates
-still determine whether the task closes.
+Passing independent tests can mark a current-session assumption `SUPPORTED`,
+including a claim made `STALE` by its own edit. Promotion requires structured
+pytest results with actual passing setup, call, and teardown phases and a static
+call path to the referenced code. Skipped, expected-failure, failed, or incomplete
+linked tests do not support the claim; a green suite exit alone is insufficient.
+New linked failures mark a supported current-session claim stale for re-evaluation.
+Historical stale assumptions require a fresh declaration, and decisions and
+summaries are never promoted. This is bounded test evidence, not runtime coverage
+or semantic proof. No agent operation marks records verified. Existing
+probe/verification gates still determine whether the task closes.
+
+Memory-enabled pytest runs use a small optional reporter in the existing test
+subprocess with a fresh bytecode cache, so rapid, same-size edits cannot reuse
+stale code. The default memory-off pytest command remains unchanged. Verification
+events retain suite outcomes separately from scoped claim-to-test links and code
+hashes. Context shows only those scoped links, labels evidence for older snapshots
+as historical, and omits legacy blanket associations and probes linked only by
+matching falsifier names. Custom test runners that supply no structured test
+results still log suite outcomes but cannot automatically support claims.
 
 The normal `finish_subtask` call requests a short reasoning summary with optional
 `refs`. If the agent has recorded no reasoning in the session, this existing
@@ -385,3 +399,80 @@ For direct Ollama Cloud access without a local Ollama server, configure
 use the native `--agent ollama --model beam:cloud` task runner above. The key is
 sent only to the HTTPS Ollama Cloud endpoint. The default remains the local
 server at `http://localhost:11434`.
+
+## Recheck GateKeeper after changing it
+
+Run this from the repository root. It first runs the harness regression tests,
+then the five-bug sample repo, then the newest five local Matplotlib SWE-bench
+Lite tasks in order **5th-most-recent → 4th → 3rd → 2nd → newest**:
+
+```sh
+./.venv/bin/python scripts/check_harness.py \
+  --agent codex --model gpt-6.1-sol --reasoning-effort medium
+```
+
+Codex defaults to `gpt-6.1-sol` with medium reasoning. Use the installed, signed-in
+Codex CLI. The model and reasoning settings are documented in the
+[official model reference](https://developers.openai.com/api/docs/models/gpt-6.1-sol).
+Matplotlib requires the optional `swebench-lite` dependency, local Parquet data,
+and Python 3.8–3.11; see [host setup](harness/SWEBENCH_LITE.md). A C compiler and
+network access may be needed on the first run. Test environments are cached in
+`.work/check-environments`; repo copies are always fresh. To reuse this project's
+previous Matplotlib test environment, add
+`--environment-dir swebench-lite-host-fixed/environments`.
+
+For **each task**, the script completes A without GateKeeper, then B with
+GateKeeper, independently verifies both, saves and prints the comparison, and
+only then advances. A and B have separate repository copies, memory, and agent
+histories. They use the same model, tools, task tests, and turn budget. A disables
+GateKeeper policies and context; B enables policies and persistent context.
+Both use the existing JSON bridge, so A is not unrestricted native CLI use.
+
+Change coding agents with one flag (install/sign in to that CLI first):
+
+```sh
+./.venv/bin/python scripts/check_harness.py --agent opencode --model PROVIDER/MODEL
+./.venv/bin/python scripts/check_harness.py --agent claude --model YOUR_CLAUDE_MODEL
+OLLAMA_HOST=https://ollama.com ./.venv/bin/python scripts/check_harness.py \
+  --agent ollama --model beam:cloud --reasoning-effort low
+```
+
+Ollama Cloud also needs `OLLAMA_API_KEY` in the environment. Claude Code's native
+tools and MCP are disabled; it proposes JSON bridge actions. OpenCode's project
+permissions disable native tools. Reasoning effort is forwarded to Codex,
+Claude Code, and Ollama; OpenCode uses its configured reasoning setting.
+
+Useful options:
+
+- `--dry-run`: show the exact task/agent/order without test or model calls.
+- `--suite sample` or `--suite matplotlib`: run one part of the check.
+- `--memory code|reasoning`: choose B's memory feature; A remains off.
+- `--host-python python3.11`: choose a compatible installed test Python.
+- `--outdir PATH`: save to a new/empty directory; old results are never reused.
+- `--max-turns 30`, `--model-timeout 300`, `--pytest-timeout 1800`: budgets.
+- `--skip-unit-tests`: skip the regression-test stage when already checked.
+
+`comparison.md` and `check.json` contain the combined results. Matplotlib also
+saves `matplotlib/report.html`, raw outputs, agent patches, graph changes, and
+both source copies. Sample copies/results live in `sample/`. Reports distinguish
+entirely fixed tasks, net additional passing F2P cases (partial improvement), no
+observed improvement, and inconclusive results. Environment/model errors stop
+the check before another Matplotlib datapoint; completed pair reports survive.
+Exit codes: **0** all B tasks accepted, **1** completed with unfixed B tasks,
+**2** regression/infrastructure error. Passing does not imply an advantage over A.
+Host Matplotlib runs are not official SWE-bench scores, and a small single-run
+comparison cannot establish a general causal benefit.
+An unfixed live task can be a model limitation rather than a harness defect;
+use `unit-tests.log`, the recorded tool actions, and independent test outputs to
+diagnose it. Keep agent/model/budgets fixed when comparing harness revisions.
+
+On this Mac, the check automatically discovers native build caches under
+`swebench-lite-host-fixed/workspaces`. It validates the base commit, native
+source inputs, and Python ABI before copying compiled extensions and generated
+version metadata into each fresh checkout. It does **not** copy old Python
+implementation files or tests. `--native-cache PATH` selects another cache;
+`--build-native` disables reuse. Host environments pin `pyparsing==3.0.9` for
+these historical Matplotlib versions. A pytest naming hook normalizes IntEnum
+parameter IDs to the dataset's Python 3.11-style names on older Python; parameter
+values and test bodies are unchanged. Cached system FreeType may differ from the
+reference renderer, which is another reason these host results are non-official.

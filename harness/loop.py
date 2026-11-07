@@ -317,9 +317,12 @@ def run(scenario_name: str, cfg: Config) -> dict:
             continue
 
     # VERIFY --------------------------------------------------------------
-    rc2, out2 = failure_mod.run_pytest(ws)
+    test_results = []
+    options = {"test_results": test_results} if rt.memory else {}
+    rc2, out2 = failure_mod.run_pytest(ws, **options)
     after = failure_mod.parse(out2, ws)
-    rt.verification(rc2 == 0, source="independent_final_suite", output=out2[-4000:])
+    rt.verification(rc2 == 0, test_results=test_results,
+                    source="independent_final_suite", output=out2[-4000:])
     trace.log("verify", passed=rc2 == 0, exception=after.get("exception"),
               test=after.get("test"))
 
@@ -521,8 +524,11 @@ def run_build(scenario_name: str, cfg: Config) -> dict:
             messages.append({"role": "user", "content": reopen})
             continue
 
-    rc2, out2 = failure_mod.run_pytest(ws)
-    rt.verification(rc2 == 0, source="independent_final_suite", output=out2[-4000:])
+    test_results = []
+    options = {"test_results": test_results} if rt.memory else {}
+    rc2, out2 = failure_mod.run_pytest(ws, **options)
+    rt.verification(rc2 == 0, test_results=test_results,
+                    source="independent_final_suite", output=out2[-4000:])
     trace.log("verify", passed=rc2 == 0)
 
     for i, d in enumerate(rt.declared):

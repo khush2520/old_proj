@@ -429,28 +429,79 @@ class PersistentGraph(Graph):
                 for i, t, k, r, s, ss, f in self.con.execute(
                     "SELECT r.*,m.falsifier FROM reasoning r LEFT JOIN reasoning_metadata m ON r.id=m.id ORDER BY r.rowid")]
 
-    def support_tests(self, selector=None):
-        tests = [nid for nid, m in self.nodes.items() if m["kind"] == "function"
-                 and m["name"].split(".")[-1].startswith("test_")
-                 and (not selector or selector.split("::")[0] == m["file"])
-                 and (not selector or "::" not in selector or selector.split("::")[-1] == m["name"])]
+    def test_links(self, test_results):
+        """Scope current-task reasoning to actual reported tests, using static calls.
+
+        This is a relevance link, not runtime coverage or a semantic falsifier.
+        Historical records require a fresh declaration before re-evaluation.
+        """
         reachable = {}
-        for test in tests:
-            seen = {test}
+        for result in test_results:
+            nodeid = result["nodeid"]
+            parts = nodeid.split("::")
+            if len(parts) < 2:
+                continue
+            name = ".".join(parts[1:-1] + [re.sub(r"\[.*\]$", "", parts[-1])])
+            nid = parts[0] + "::" + name
+            if self.nodes.get(nid, {}).get("kind") != "function":
+                continue
+            seen = {nid}
             for _ in range(4):
                 previous = set(seen)
                 seen.update(d for s, d, k in self.edges if k == "calls" and s in previous)
-            reachable[test] = seen
+            reachable[nodeid] = seen
+        links = {}
         for r in self.records():
-            if r["session"] != self.session or r["status"] != "PROPOSED" or r["kind"] in ("decision", "summary"):
+            if r["session"] != self.session:
                 continue
             refs = set(r["refs"])
             refs.update(d for s, d, k in self.edges if s in refs and k == "contains")
-            reached = [t for t in tests if reachable[t] & refs]
-            if reached:
+            tests = sorted(t for t, seen in reachable.items() if seen & refs)
+            if tests:
+                links[r["id"]] = tests
+        return links
+
+    def support_tests(self, test_results=(), selector=None):
+        """Only executed passes can support a current-session assumption.
+
+        Parameterized cases and failures in setup/teardown retain their exact
+        identities. One skipped/failed case on the linked path prevents promotion.
+        """
+        results = {r["nodeid"]: r["outcome"] for r in test_results}
+        links = self.test_links(test_results)
+        for r in self.records():
+            if (r["session"] != self.session or r["status"] not in ("PROPOSED", "STALE")
+                    or r["kind"] not in ("assumes", "contract", "invariant")):
+                continue
+            tests = links.get(r["id"], [])
+            if tests and all(results[t] == "passed" for t in tests):
                 self.con.execute("UPDATE reasoning SET status='SUPPORTED' WHERE id=?", (r["id"],))
-                self.event("claim_status", id=r["id"], status="SUPPORTED", tests=reached,
-                           limitation="static reachability and passing tests, not semantic proof")
+                self.event("claim_status", id=r["id"], previous_status=r["status"],
+                           status="SUPPORTED", tests=tests,
+                           limitation="executed passing tests with static links, not semantic proof")
+
+    def record_verification(self, passed, selector=None, *, test_results=(), source=None, **details):
+        self.sync()
+        links = self.test_links(test_results)
+        outcomes = {r["nodeid"]: r["outcome"] for r in test_results}
+        for r in self.records():
+            failed = [t for t in links.get(r["id"], []) if outcomes[t] in ("failed", "error")]
+            if r["status"] == "SUPPORTED" and failed:
+                self.con.execute("UPDATE reasoning SET status='STALE' WHERE id=?", (r["id"],))
+                self.event("claim_status", id=r["id"], previous_status="SUPPORTED",
+                           status="STALE", tests=failed, reason="linked test failure; requires re-evaluation")
+        if (passed and source == "independent_final_suite"
+                and not details.get("protected_files_changed")
+                and not any(r["outcome"] in ("failed", "error", "incomplete") for r in test_results)):
+            self.support_tests(test_results, selector)
+        files = {r["nodeid"].split("::")[0] for r in test_results}
+        for r in self.records():
+            if r["id"] in links:
+                files.update(self.nodes[ref]["file"] for ref in r["refs"] if ref in self.nodes)
+        hashes = {p: h for p, h in self.con.execute("SELECT path,hash FROM files") if p in files}
+        self.event("verification", evidence_version=2, passed=passed, selector=selector,
+                   source=source, records=list(links), record_tests=links,
+                   tests=list(test_results), file_hashes=hashes, **details)
 
     def close(self):
         self.con.close()

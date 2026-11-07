@@ -18,8 +18,9 @@ from pathlib import Path
 
 from .benchmark import _protected_snapshot
 from .gate import Gate
-from .task_benchmark import _run_ollama
-from .tools import Runtime
+from .task_benchmark import _run_ollama, run_agent
+from .tools import Runtime, TOOL_DOC
+from .evaluation import pytest_counts, compare_pair
 
 
 REPOSITORY = "matplotlib/matplotlib"
@@ -308,7 +309,9 @@ class DockerPytestRunner:
 class HostPytestRunner:
     def __init__(self, workspace: Path, environment: Path, base_python: str,
                  timeout: int, instance_id: str, condition: str,
-                 setup_timeout: int):
+                 setup_timeout: int, native_cache: Path | None = None):
+        self.native_cache = native_cache
+        self.selector_aliases = {}
         self.workspace = workspace
         self.environment = environment
         self.base_python = base_python
@@ -356,14 +359,29 @@ class HostPytestRunner:
                     f"{expected.stdout.strip()}. Use a fresh --outdir."
                 )
 
+        # New pyparsing releases emit deprecations that this historical
+        # Matplotlib checkout treats as collection errors.
+        dep = _run([str(self.python), "-c", "import importlib.metadata as m, importlib.util; print(m.version('pyparsing') + ',' + m.version('setuptools-scm') + ',' + str(importlib.util.find_spec('vcs_versioning') is not None))"], timeout=30)
+        if dep.returncode or dep.stdout.strip() != "3.0.9,7.1.0,False":
+            installed = _run([str(self.python), "-m", "pip", "install", "pyparsing==3.0.9", "setuptools-scm==7.1.0"], timeout=self.setup_timeout)
+            if installed.returncode:
+                raise RuntimeError(f"Could not install historical Matplotlib dependencies:\n{installed.stdout[-3000:]}")
+            # A leftover newer plugin registers the same version-scheme entry
+            # points even after setuptools-scm itself is downgraded.
+            removed = _run([str(self.python), "-m", "pip", "uninstall", "-y", "vcs-versioning"], timeout=self.setup_timeout)
+            if removed.returncode:
+                raise RuntimeError(f"Could not remove conflicting benchmark version plugin:\n{removed.stdout[-3000:]}")
         marker = self.environment / ".gk-swebench-base-installed"
+        if self.native_cache:
+            self._start_from_native_cache(marker)
+            return
         command = [
             str(self.python), "-m", "pip", "install",
         ]
         if marker.exists():
             command.extend(["-e", str(self.workspace), "--no-deps"])
         else:
-            command.extend(["numpy<2", "pytest>=7"])
+            command.extend(["numpy<2", "pytest>=7", "pyparsing==3.0.9"])
             result = _run(command, timeout=self.setup_timeout)
             if result.returncode:
                 raise RuntimeError(
@@ -383,6 +401,56 @@ class HostPytestRunner:
         if not marker.exists():
             marker.write_text("Matplotlib base and pytest dependencies installed\n")
 
+    def _start_from_native_cache(self, marker):
+        """Reuse only native binaries from a matching, already-built base checkout."""
+        reference = self.native_cache.resolve()
+        if not reference.is_dir():
+            raise RuntimeError(f"Native build cache not found: {reference}")
+        # Both copies must represent exactly the same benchmark base revision.
+        expected = _git(["rev-parse", "HEAD^"], str(self.workspace))
+        manifest = reference / "native-manifest.json"
+        actual = json.loads(manifest.read_text())["base_commit"] if manifest.is_file() else _git(["rev-parse", "HEAD^"], str(reference))
+        if actual != expected:
+            raise RuntimeError("Native cache base commit does not match the task")
+        native_suffixes = {".c", ".cc", ".cpp", ".h", ".hpp", ".pyx", ".pxd"}
+        for rel in _git(["ls-files"], str(self.workspace)).splitlines():
+            if Path(rel).suffix in native_suffixes or rel in ("setup.py", "setupext.py", "pyproject.toml"):
+                source, target = reference / rel, self.workspace / rel
+                if not source.is_file() or source.read_bytes() != target.read_bytes():
+                    raise RuntimeError(f"Native cache source mismatch: {rel}")
+        if not marker.exists():
+            result = _run([str(self.python), "-m", "pip", "install", "numpy<2", "pytest>=7", "pyparsing==3.0.9", "setuptools-scm==7.1.0", "matplotlib==3.7.0"], timeout=self.setup_timeout)
+            if result.returncode:
+                raise RuntimeError(f"Could not install cached-build dependencies:\n{result.stdout[-5000:]}")
+            marker.write_text("Host dependencies installed for native-cache runs\n")
+        suffix_result = _run([str(self.python), "-c", "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))"], timeout=30)
+        if suffix_result.returncode:
+            raise RuntimeError("Could not determine host native-extension ABI")
+        suffix = suffix_result.stdout.strip()
+        binaries = sorted((reference / "lib").rglob("*" + suffix))
+        if not binaries or not any(p.name.startswith("ft2font.") for p in binaries):
+            raise RuntimeError(f"Native cache has no compatible Matplotlib binaries for {suffix}")
+        for source in binaries:
+            target = self.workspace / source.relative_to(reference)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        # setuptools-scm generates this metadata during a normal editable build.
+        # It is not task implementation code and is required by package import.
+        version_file = reference / "lib/matplotlib/_version.py"
+        if version_file.is_file():
+            shutil.copy2(version_file, self.workspace / "lib/matplotlib/_version.py")
+        self.env["PYTHONPATH"] = str(self.workspace / "lib")
+        result = subprocess.run([str(self.python), "-c", "import matplotlib; print(matplotlib.__file__)"],
+                                cwd=self.workspace, env=self.env, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=60, check=False)
+        if result.returncode or str(self.workspace / "lib") not in result.stdout:
+            raise RuntimeError(f"Cached native build did not import the fresh source copy:\n{result.stdout}")
+        _save_json(self.workspace / ".gatekeeper-native-cache.json", {
+            "reference": str(reference), "base_commit": expected, "abi": suffix,
+            "binary_count": len(binaries), "import_check": result.stdout.strip(),
+            "note": "Only native extension binaries copied; Python source and tests stay at this task base."})
+        print(f"    Native cache: {len(binaries)} binaries; verified fresh source import", flush=True)
+
     def sync_file(self, relative_path: str) -> None:
         source = (self.workspace / relative_path).resolve()
         if not source.is_relative_to(self.workspace.resolve()) or not source.is_file():
@@ -391,14 +459,37 @@ class HostPytestRunner:
     def close(self) -> None:
         return
 
-    def run(self, selectors: list[str], fail_fast: bool = False) -> tuple[int, str]:
+    def run(self, selectors: list[str], fail_fast: bool = False, *, collect_only=False) -> tuple[int, str]:
+        if not collect_only:
+            expanded = []
+            for selector in selectors:
+                if selector.count("[") > selector.count("]"):
+                    if selector not in self.selector_aliases:
+                        code, output = self.run([selector.split("[", 1)[0]], collect_only=True)
+                        matches = [line.strip() for line in output.splitlines()
+                                   if line.strip().startswith(selector) and line.strip().endswith("]")]
+                        if code or not matches:
+                            return 4, f"Could not resolve truncated dataset selector {selector}:\n{output}"
+                        self.selector_aliases[selector] = sorted(set(matches))
+                        _save_json(self.workspace / ".gatekeeper-selector-aliases.json", self.selector_aliases)
+                    expanded.extend(self.selector_aliases[selector])
+                else:
+                    expanded.append(selector)
+            selectors = list(dict.fromkeys(expanded))
         command = [
             str(self.python), "-m", "pytest", "-q",
             "-p", "no:cacheprovider", "--tb=short",
         ]
         if fail_fast:
             command.append("-x")
+        if collect_only:
+            command.extend(["--collect-only", "--color=no"])
         command.extend(selectors)
+        bootstrap = ("import runpy,sys,pytest; "
+                     "plugin=runpy.run_path(sys.argv[1])['CompatIDs'](); "
+                     "sys.exit(pytest.main(sys.argv[2:],plugins=[plugin]))")
+        command = [str(self.python), "-c", bootstrap,
+                   str(Path(__file__).with_name("pytest_compat.py").resolve()), *command[3:]]
         try:
             result = subprocess.run(
                 command, cwd=self.workspace, env=self.env, text=True,
@@ -565,6 +656,11 @@ def run_benchmark(args) -> dict:
     outdir.mkdir(parents=True, exist_ok=True)
     cache_dir = Path(args.cache_dir).expanduser().resolve()
     tasks = load_latest(dataset_path, args.count)
+    if getattr(args, "oldest_first", False):
+        tasks.reverse()
+    agent = getattr(args, "agent", "ollama")
+    if not shutil.which(agent):
+        raise RuntimeError(f"{agent} CLI is not installed")
     images = {}
     host_python = None
     if args.environment == "docker":
@@ -582,22 +678,24 @@ def run_benchmark(args) -> dict:
         _validate_docker(sorted(set(images.values())), args.platform)
     else:
         host_python = _validate_host_python(args.host_python)
-    ollama_host = os.environ.get("OLLAMA_HOST", "")
-    if "://" not in ollama_host:
-        ollama_host = "http://" + ollama_host
-    parsed_host = urllib.parse.urlparse(ollama_host)
-    if parsed_host.hostname != "ollama.com" or parsed_host.scheme != "https":
-        raise RuntimeError(
-            "Set OLLAMA_HOST=https://ollama.com to run the configured Ollama Cloud model."
-        )
-    if not os.environ.get("OLLAMA_API_KEY"):
-        raise RuntimeError("Set OLLAMA_API_KEY in the environment before running.")
+    if agent == "ollama":
+        ollama_host = os.environ.get("OLLAMA_HOST", "")
+        if "://" not in ollama_host:
+            ollama_host = "http://" + ollama_host
+        parsed_host = urllib.parse.urlparse(ollama_host)
+        if parsed_host.hostname != "ollama.com" or parsed_host.scheme != "https":
+            raise RuntimeError(
+                "Set OLLAMA_HOST=https://ollama.com to run the configured Ollama Cloud model."
+            )
+        if not os.environ.get("OLLAMA_API_KEY"):
+            raise RuntimeError("Set OLLAMA_API_KEY in the environment before running.")
 
     mirror = _ensure_mirror(cache_dir)
     report = {
         "dataset": DATASET,
         "dataset_path": str(dataset_path),
         "repository": REPOSITORY,
+        "agent": agent,
         "model": args.model,
         "reasoning_effort": args.reasoning_effort,
         "environment": args.environment,
@@ -620,9 +718,8 @@ def run_benchmark(args) -> dict:
         pass_to_pass = _as_list(task.get("PASS_TO_PASS"))
         if not fail_to_pass or not pass_to_pass:
             raise ValueError(f"{task['instance_id']} is missing benchmark test selectors.")
-        if index % 2:
-            order = ("with_gatekeeper", "without_gatekeeper")
-        else:
+        order = ("with_gatekeeper", "without_gatekeeper") if index % 2 else ("without_gatekeeper", "with_gatekeeper")
+        if getattr(args, "run_order", "alternating") == "without-first":
             order = ("without_gatekeeper", "with_gatekeeper")
         task_result = {
             "instance_id": task["instance_id"],
@@ -632,13 +729,16 @@ def run_benchmark(args) -> dict:
             "docker_image": images.get(task["instance_id"]),
             "fail_to_pass": fail_to_pass,
             "pass_to_pass_count": len(pass_to_pass),
+            "recency_rank": args.count - index if getattr(args, "oldest_first", False) else index + 1,
             "condition_order": list(order),
             "conditions": {},
         }
         report["tasks"].append(task_result)
         persist_report()
 
+        print(f"\nTASK rank {task_result['recency_rank']}: {task['instance_id']}", flush=True)
         for condition in order:
+            print(f"  {'A without' if condition == 'without_gatekeeper' else 'B with'} GateKeeper", flush=True)
             gated = condition == "with_gatekeeper"
             workspace = outdir / "workspaces" / task["instance_id"] / condition
             workspace.parent.mkdir(parents=True, exist_ok=True)
@@ -654,18 +754,20 @@ def run_benchmark(args) -> dict:
                         f"Workspace already exists: {workspace}. Use a fresh --outdir."
                     )
             _install_test_patch(mirror, workspace, task)
+            if agent == "opencode":
+                _save_json(workspace / "opencode.json", {"permission": {"*": "deny"}})
             if args.environment == "docker":
                 runner = DockerPytestRunner(
                     workspace, images[task["instance_id"]], args.platform,
                     args.pytest_timeout, task["instance_id"], condition,
                 )
             else:
-                environment = (
-                    outdir / "environments" / f"matplotlib-{task['version']}"
-                )
+                environment = Path(getattr(args, "environment_dir", None) or outdir / "environments").expanduser().resolve() / f"matplotlib-{task['version']}"
                 runner = HostPytestRunner(
                     workspace, environment, host_python, args.pytest_timeout,
                     task["instance_id"], condition, args.setup_timeout,
+                    **({"native_cache": Path(args.native_cache).expanduser().resolve() / task["instance_id"] / "without_gatekeeper"}
+                       if getattr(args, "native_cache", None) else {}),
                 )
             runner.start()
             protected_before = _protected_snapshot(str(workspace))
@@ -682,14 +784,19 @@ def run_benchmark(args) -> dict:
                     recovered_workspace
                 )
             task_result["conditions"][condition] = condition_result
-            initial_rc, initial_output = runner.run(fail_to_pass, fail_fast=True)
+            initial_rc, initial_output = runner.run(fail_to_pass, fail_fast=not getattr(args, "paired_check", False))
             condition_result["baseline"] = {
                 "returncode": initial_rc,
                 "output": initial_output[-5000:],
                 "reproduces_failure": initial_rc != 0,
+                "counts": pytest_counts(initial_output),
             }
-            if initial_rc == 0:
-                condition_result["status"] = "invalid: F2P passes before agent"
+            baseline_counts = condition_result["baseline"]["counts"]
+            invalid_baseline = (initial_rc == 0 or (getattr(args, "paired_check", False) and
+                                (initial_rc != 1 or not baseline_counts or baseline_counts["error"] or not baseline_counts["failed"])))
+            if invalid_baseline:
+                condition_result["status"] = "invalid: F2P does not reproduce a test failure"
+                condition_result["infrastructure_error"] = True
                 runner.close()
                 persist_report()
                 continue
@@ -697,9 +804,12 @@ def run_benchmark(args) -> dict:
 
             result_dir = outdir / "results" / task["instance_id"] / condition
             result_dir.mkdir(parents=True, exist_ok=True)
-            gate = Gate(strict_edits=gated, protect_tests=True)
+            strict_pair = getattr(args, "paired_check", False)
+            gate = Gate(strict_edits=gated, protect_tests=gated if strict_pair else True,
+                        enforce_claims=gated, allow_open_claims=True)
             runtime = Runtime(
-                str(workspace), gate, memory_mode="code" if gated else "off",
+                str(workspace), gate, state="IMPLEMENT" if strict_pair else "FIX",
+                memory_mode=getattr(args, "memory", "code") if gated else "off",
                 test_runner=lambda selector, fail_fast, task=task, active=runner:
                 _selectors_for_agent(task, active, selector, fail_fast),
             )
@@ -707,6 +817,11 @@ def run_benchmark(args) -> dict:
             edited_paths = set()
 
             def on_event(kind, **payload):
+                if kind == "tool_call":
+                    print(f"    turn {payload.get('turn', 0) + 1}: {payload['action'].get('tool', payload['action'].get('name'))} {'ok' if payload['ok'] else 'rejected/error'}", flush=True)
+                    condition_result.setdefault("actions", []).append(payload)
+                    persist_report()
+                    return
                 if kind == "file_update":
                     edited_paths.add(payload["path"])
                     runner.sync_file(payload["path"])
@@ -754,6 +869,9 @@ def run_benchmark(args) -> dict:
                 _save_json(result_dir / "graph_initial.json", graph_before)
 
             prompt = "\n".join([
+                "Use only the external JSON tool bridge; return ONE JSON tool action per turn.",
+                TOOL_DOC.split("\nRules enforced", 1)[0],
+                "Declare a claim before editing." if gated and strict_pair else "",
                 f"Fix SWE-bench issue {task['instance_id']} in this Matplotlib checkout.",
                 str(task["problem_statement"]),
                 "Only change implementation files; do not modify tests.",
@@ -765,8 +883,8 @@ def run_benchmark(args) -> dict:
             ])
             started = time.monotonic()
             try:
-                model_result = _run_ollama(
-                    str(workspace), args.model, prompt, args.model_timeout,
+                model_result = run_agent(
+                    agent, str(workspace), args.model, prompt, args.model_timeout,
                     runtime, args.max_turns, args.reasoning_effort,
                 )
                 condition_result.update({
@@ -793,14 +911,17 @@ def run_benchmark(args) -> dict:
                         "selector_count": len(fail_to_pass),
                         "passed": f2p_rc == 0,
                         "output": f2p_output[-10000:],
+                        "counts": pytest_counts(f2p_output),
                     },
                     "pass_to_pass": {
                         "returncode": p2p_rc,
                         "selector_count": len(pass_to_pass),
                         "passed": p2p_rc == 0,
                         "output": p2p_output[-10000:],
+                        "counts": pytest_counts(p2p_output),
                     },
                 }
+                condition_result["selector_aliases"] = getattr(runner, "selector_aliases", {})
                 protected_after = _protected_snapshot(str(workspace))
                 protected_ok = protected_after == protected_before
                 condition_result["protected_tests_unchanged"] = protected_ok
@@ -816,11 +937,14 @@ def run_benchmark(args) -> dict:
                 (result_dir / "agent.patch").write_text(patch.stdout, encoding="utf-8")
                 accepted = (
                     model_result["returncode"] == 0
+                    and not model_result["timed_out"]
                     and f2p_rc == 0
                     and p2p_rc == 0
                     and protected_ok
                 )
                 condition_result["status"] = "PASS" if accepted else "FAIL"
+                condition_result["infrastructure_error"] = (model_result["returncode"] != 0 or
+                    model_result["timed_out"] or f2p_rc not in (0, 1) or p2p_rc not in (0, 1))
             finally:
                 try:
                     runner.close()
@@ -828,6 +952,18 @@ def run_benchmark(args) -> dict:
                     if runtime.memory and runtime.memory.con:
                         runtime.memory.con.close()
                     persist_report()
+            print(f"    {condition_result['status']}: {condition_result.get('tests', {}).get('fail_to_pass', {}).get('counts')}", flush=True)
+        task_result["comparison"] = compare_pair(task_result["conditions"])
+        persist_report()
+        print("  PAIR RESULT: " + json.dumps(task_result["comparison"]), flush=True)
+        callback = getattr(args, "on_pair", None)
+        if callback:
+            callback(task_result)
+        if getattr(args, "paired_check", False) and any(
+                r.get("infrastructure_error") for r in task_result["conditions"].values()):
+            report["stopped_on_error"] = task["instance_id"]
+            persist_report()
+            break
 
     persist_report()
     return report
@@ -839,6 +975,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--dataset", default="data/swe-bench-lite/data/test-00000-of-00001.parquet")
     parser.add_argument("--count", type=int, default=5)
+    parser.add_argument("--agent", choices=["codex", "opencode", "claude", "ollama"], default="ollama")
+    parser.add_argument("--oldest-first", action="store_true")
+    parser.add_argument("--run-order", choices=["alternating", "without-first"], default="alternating")
+    parser.add_argument("--environment-dir", default=None)
+    parser.add_argument("--native-cache", default=None, help="Root of matching prebuilt benchmark workspaces")
+    parser.add_argument("--paired-check", action="store_true")
+    parser.add_argument("--memory", choices=["code", "reasoning"], default="code")
     parser.add_argument("--environment", choices=["host", "docker"], default="host",
                         help="host mode uses local Python and is not the official environment")
     parser.add_argument("--host-python", default="python3.9",

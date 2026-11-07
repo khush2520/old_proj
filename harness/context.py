@@ -35,17 +35,28 @@ def retrieve(graph, task, token_budget=8000, reasoning=True):
         if s in selected and d in selected:
             lines.append(f"Potential impact: {s} --{k}--> {d}")
     reasoning_lines = []
+    hashes = dict(graph.con.execute("SELECT path,hash FROM files"))
     for r in records:
         if set(r["refs"]) & selected or any(w in r["text"].lower() for w in words):
             reasoning_lines.append(f"{r['kind']} {r['id']} [{r['status']}] session={r['session']}: {r['text']}")
             for session, payload in graph.con.execute(
                     "SELECT session,payload FROM events WHERE kind='verification' ORDER BY id DESC LIMIT 20"):
                 data = json.loads(payload)
-                if r["id"] in data.get("records", []):
-                    reasoning_lines.append("Evidence (suite result; not proof of claim): " + payload)
+                tests = data.get("record_tests", {}).get(r["id"], [])
+                if data.get("evidence_version") == 2 and tests:
+                    outcomes = [t for t in data.get("tests", []) if t["nodeid"] in tests]
+                    files = {t.split("::")[0] for t in tests}
+                    files.update(graph.nodes[ref]["file"] for ref in r["refs"] if ref in graph.nodes)
+                    versions = {p: h for p, h in data.get("file_hashes", {}).items() if p in files}
+                    historical = r["status"] == "STALE" or any(hashes.get(p) != h for p, h in versions.items())
+                    evidence = dict(session=session, source=data.get("source"), tests=outcomes,
+                                    suite_passed=data.get("passed"),
+                                    protected_files_changed=data.get("protected_files_changed", []),
+                                    historical=historical, file_hashes=versions)
+                    reasoning_lines.append("Test evidence (static link; not proof of claim): " + json.dumps(evidence))
             for payload, in graph.con.execute("SELECT payload FROM events WHERE kind='probe' ORDER BY id DESC LIMIT 20"):
                 data = json.loads(payload)
-                if data.get("claim_id") == r["id"] or (r.get("falsifier") and data.get("falsifier") == r["falsifier"]):
+                if data.get("claim_id") == r["id"]:
                     reasoning_lines.append("Probe evidence: " + payload)
     lines = lines[:1] + reasoning_lines + lines[1:]
     output = []

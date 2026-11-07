@@ -167,7 +167,7 @@ def _codex_text(output: str) -> str:
 
 def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
                runtime: Runtime, max_turns: int,
-               reasoning_effort: str | None = None) -> dict:
+               reasoning_effort: str | None = None, *, _agent: str = "codex") -> dict:
     prompt += runtime.context(prompt)
     started = time.monotonic()
     history = []
@@ -192,14 +192,23 @@ def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
                     input_message += f"\nHarness feedback: {item['observation']}\n"
             input_message += "\nChoose the next single tool action as JSON."
 
-        command = [
-            "codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check",
-            "--ephemeral", "--json", "-C", workspace,
-        ]
-        if model:
-            command.extend(["--model", model])
-        if reasoning_effort:
-            command.extend(["-c", f'model_reasoning_effort="{reasoning_effort}"'])
+        if _agent == "claude":
+            command = ["claude", "--print", "--output-format", "json", "--tools", "",
+                       "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                       "--no-session-persistence"]
+            if model:
+                command.extend(["--model", model])
+            if reasoning_effort:
+                command.extend(["--effort", reasoning_effort])
+        else:
+            command = [
+                "codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check",
+                "--ephemeral", "--json", "-C", workspace,
+            ]
+            if model:
+                command.extend(["--model", model])
+            if reasoning_effort:
+                command.extend(["-c", f'model_reasoning_effort="{reasoning_effort}"'])
         command.append(input_message)
 
         try:
@@ -235,9 +244,24 @@ def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
                 output_tokens += usage.get("output_tokens", 0)
         if returncode != 0:
             break
+        response_text = _codex_text(stdout)
+        if _agent == "claude":
+            try:
+                envelope = json.loads(stdout)
+                usage = envelope.get("usage", {})
+                input_tokens += sum(usage.get(k, 0) for k in
+                                    ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                output_tokens += usage.get("output_tokens", 0)
+                if envelope.get("is_error"):
+                    returncode = 1
+                    stderr_outputs.append(str(envelope.get("result", "Claude Code failed")))
+                    break
+                response_text = envelope.get("result", "")
+            except (ValueError, AttributeError):
+                response_text = stdout
 
         try:
-            response = _extract_json(_codex_text(stdout))
+            response = _extract_json(response_text)
             if not isinstance(response, dict):
                 raise ValueError("model action must be a JSON object")
             if not (response.get("tool") or response.get("name")):
@@ -252,11 +276,15 @@ def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
         runtime.current_turn = turn
         ok, observation = execute(action, runtime)
         tool_calls += 1
+        runtime.emit("tool_call", turn=turn, action=action, ok=ok, observation=observation[:3000])
         observations.append({"turn": turn, "action": action, "ok": ok,
                              "observation": observation})
         history.append({"action": action, "observation": observation})
         if action.get("tool") == "finish_subtask":
-            verify_rc, verify_output = failure_mod.run_pytest(workspace, fail_fast=True)
+            if runtime.test_runner:
+                verify_rc, verify_output = runtime.test_runner(None, fail_fast=True)
+            else:
+                verify_rc, verify_output = failure_mod.run_pytest(workspace, fail_fast=True)
             if verify_rc == 0:
                 break
             current_failure = failure_mod.parse(verify_output, workspace)
@@ -280,6 +308,19 @@ def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
         "stderr": "\n".join(stderr_outputs),
         "actions": observations,
     }
+
+
+def _run_claude(workspace, model, prompt, timeout, runtime, max_turns, reasoning_effort=None):
+    """Claude Code proposes JSON actions; native tools and MCP are disabled."""
+    return _run_codex(workspace, model, prompt, timeout, runtime, max_turns,
+                      reasoning_effort, _agent="claude")
+
+
+def run_agent(agent, workspace, model, prompt, timeout, runtime, max_turns, reasoning_effort=None):
+    if agent == "opencode":
+        return _run_opencode(workspace, model, prompt, timeout, runtime, max_turns)
+    runners = {"codex": _run_codex, "claude": _run_claude, "ollama": _run_ollama}
+    return runners[agent](workspace, model, prompt, timeout, runtime, max_turns, reasoning_effort)
 
 
 def _ollama_tools(memory=False) -> list[dict]:
@@ -461,6 +502,7 @@ def _run_ollama(workspace: str, model: str, prompt: str, timeout: int,
         runtime.current_turn = turn
         ok, observation = execute(action, runtime)
         tool_calls += 1
+        runtime.emit("tool_call", turn=turn, action=action, ok=ok, observation=observation[:3000])
         observations.append({"turn": turn, "action": action,
                              "ok": ok, "observation": observation})
         messages.append(message)
