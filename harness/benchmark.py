@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from . import failure as failure_mod
+from .context import task_query
 from .gate import Gate
 from .graph import build
 from .llm import _extract_json
@@ -138,6 +139,7 @@ def _opencode_text(output: str) -> str:
 def _run_opencode(ws: str, model: str, prompt: str, timeout: int,
                   runtime: Runtime, max_turns: int) -> dict:
     prompt += runtime.context(prompt)
+    runtime.emit("agent_prompt", agent="opencode", prompt=prompt)
     started = time.monotonic()
     history = []
     raw_outputs = []
@@ -160,6 +162,7 @@ def _run_opencode(ws: str, model: str, prompt: str, timeout: int,
                 else:
                     input_message += f"\nHarness feedback: {item['observation']}\n"
             input_message += "\nChoose the next single tool action as JSON."
+        runtime.emit("agent_request", agent="opencode", model=model, turn=turn)
         try:
             proc = subprocess.run(
                 ["opencode", "run", "--format", "json", "--model", model,
@@ -175,10 +178,14 @@ def _run_opencode(ws: str, model: str, prompt: str, timeout: int,
             if isinstance(stderr, bytes):
                 stderr = stderr.decode(errors="replace")
             stderr_outputs.append(stderr)
+            runtime.emit("agent_error", agent="opencode", turn=turn,
+                         error="request timed out", stdout=exc.stdout, stderr=stderr)
             timed_out = True
             returncode = None
             break
         stdout, stderr = proc.stdout, proc.stderr
+        runtime.emit("agent_response", agent="opencode", turn=turn,
+                     returncode=proc.returncode, stdout=stdout, stderr=stderr)
         raw_outputs.append(stdout)
         stderr_outputs.append(stderr)
         returncode = proc.returncode
@@ -197,13 +204,16 @@ def _run_opencode(ws: str, model: str, prompt: str, timeout: int,
             action = _normalize_action(response)
         except (ValueError, json.JSONDecodeError) as exc:
             observation = f"Invalid tool action: {exc}. Reply with one valid JSON tool call."
+            runtime.emit("agent_feedback", turn=turn, observation=observation)
             observations.append({"turn": turn, "ok": False, "observation": observation})
             history.append({"observation": observation})
             continue
 
+        runtime.current_turn = turn
+        runtime.emit("tool_request", turn=turn, action=action)
         ok, observation = execute(action, runtime)
         tool_calls += 1
-        runtime.emit("tool_call", turn=turn, action=action, ok=ok, observation=observation[:3000])
+        runtime.emit("tool_call", turn=turn, action=action, ok=ok, observation=observation)
         observations.append({"turn": turn, "action": action, "ok": ok,
                              "observation": observation})
         history.append({"action": action, "observation": observation})
@@ -411,6 +421,7 @@ def run_benchmark(args) -> list[dict]:
                     gate=Gate(protect_tests=False, allow_open_claims=True,
                               enforce_claims=False, strict_edits=False),
                     state="FIX",
+                    context_query=task_query(scenario['story'], failure, [scenario['test']]),
                 )
                 baseline = _run_opencode(
                     base_ws, args.model,
@@ -443,6 +454,7 @@ def run_benchmark(args) -> list[dict]:
                               enforce_claims=True, strict_edits=True),
                     state="FIX",
                     probes=probes,
+                    context_query=task_query(scenario['story'], failure, [scenario['test']]),
                 )
                 guided = _run_opencode(
                     gate_ws, args.model,

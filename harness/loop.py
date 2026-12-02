@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from . import failure as failure_mod
 from .falsifiers import FALSIFIERS, describe
+from .context import task_query
 from .gate import Blocked, Gate
 from .graph import Claim, build
 from .llm import build_provider
@@ -267,7 +268,8 @@ def run(scenario_name: str, cfg: Config) -> dict:
                 strict_edits=not cfg.no_gates)
     rt = Runtime(ws=ws, gate=gate, state="FIX", probes=probes,
                  declared=[], log=lambda kind, **kw: trace.log(kind, **kw),
-                 memory=graph if mode != "off" else None, memory_mode=mode, context_budget=cfg.context_budget)
+                 memory=graph if mode != "off" else None, memory_mode=mode, context_budget=cfg.context_budget,
+                 context_query=task_query(scenario['story'], failure))
 
     script = scenario.get("script", []) if cfg.provider == "scripted" else None
     provider = build_provider(cfg.provider, script=script, model=cfg.model)
@@ -459,7 +461,8 @@ def run_build(scenario_name: str, cfg: Config) -> dict:
                 enforce_claims=not cfg.no_gates, strict_edits=not cfg.no_gates)
     rt = Runtime(ws=ws, gate=gate, state="BUILD", declared=[],
                  log=lambda kind, **kw: trace.log(kind, **kw),
-                 memory=graph if mode != "off" else None, memory_mode=mode, context_budget=cfg.context_budget)
+                 memory=graph if mode != "off" else None, memory_mode=mode, context_budget=cfg.context_budget,
+                 context_query=task_query(scenario['story'], failure))
     provider = build_provider(cfg.provider, script=scenario.get("script")
                               if cfg.provider == "scripted" else None,
                               model=cfg.model)

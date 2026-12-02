@@ -17,6 +17,9 @@ import uuid
 from pathlib import Path
 
 from .benchmark import _protected_snapshot
+from .context import task_query
+from .agent_log import AgentLog
+from . import failure as failure_mod
 from .gate import Gate
 from .task_benchmark import _run_ollama, run_agent
 from .tools import Runtime, TOOL_DOC
@@ -804,12 +807,19 @@ def run_benchmark(args) -> dict:
 
             result_dir = outdir / "results" / task["instance_id"] / condition
             result_dir.mkdir(parents=True, exist_ok=True)
+            agent_log = AgentLog(result_dir)
+            condition_result["agent_logs"] = agent_log.paths
+            print(f"    Agent log: {agent_log.paths['text']}", flush=True)
+            persist_report()
             strict_pair = getattr(args, "paired_check", False)
             gate = Gate(strict_edits=gated, protect_tests=gated if strict_pair else True,
                         enforce_claims=gated, allow_open_claims=True)
             runtime = Runtime(
                 str(workspace), gate, state="IMPLEMENT" if strict_pair else "FIX",
                 memory_mode=getattr(args, "memory", "code") if gated else "off",
+                agent_log=agent_log,
+                context_query=task_query(str(task['problem_statement']),
+                    failure_mod.parse(initial_output, str(workspace)), fail_to_pass),
                 test_runner=lambda selector, fail_fast, task=task, active=runner:
                 _selectors_for_agent(task, active, selector, fail_fast),
             )
@@ -817,6 +827,7 @@ def run_benchmark(args) -> dict:
             edited_paths = set()
 
             def on_event(kind, **payload):
+                agent_log(kind, **payload)
                 if kind == "tool_call":
                     print(f"    turn {payload.get('turn', 0) + 1}: {payload['action'].get('tool', payload['action'].get('name'))} {'ok' if payload['ok'] else 'rejected/error'}", flush=True)
                     condition_result.setdefault("actions", []).append(payload)
@@ -891,6 +902,8 @@ def run_benchmark(args) -> dict:
                     "tool_calls": model_result["tool_calls"],
                     "input_tokens": model_result["input_tokens"],
                     "output_tokens": model_result["output_tokens"],
+                    "termination_reason": model_result.get("termination_reason"),
+                    "protocol_errors": model_result.get("protocol_errors", 0),
                     "agent_returncode": model_result["returncode"],
                     "agent_timed_out": model_result["timed_out"],
                     "agent_seconds": model_result["duration_seconds"],
@@ -904,7 +917,11 @@ def run_benchmark(args) -> dict:
                     for item in model_result["actions"]
                 )
                 f2p_rc, f2p_output = runner.run(fail_to_pass)
+                agent_log("verification", scope="fail_to_pass", returncode=f2p_rc,
+                          passed=f2p_rc == 0, output=f2p_output)
                 p2p_rc, p2p_output = runner.run(pass_to_pass)
+                agent_log("verification", scope="pass_to_pass", returncode=p2p_rc,
+                          passed=p2p_rc == 0, output=p2p_output)
                 condition_result["tests"] = {
                     "fail_to_pass": {
                         "returncode": f2p_rc,
@@ -943,8 +960,13 @@ def run_benchmark(args) -> dict:
                     and protected_ok
                 )
                 condition_result["status"] = "PASS" if accepted else "FAIL"
+                agent_log("arm_end", status=condition_result["status"],
+                          protected_tests_unchanged=protected_ok)
                 condition_result["infrastructure_error"] = (model_result["returncode"] != 0 or
                     model_result["timed_out"] or f2p_rc not in (0, 1) or p2p_rc not in (0, 1))
+            except BaseException as exc:
+                agent_log("arm_error", error=str(exc), error_type=type(exc).__name__)
+                raise
             finally:
                 try:
                     runner.close()

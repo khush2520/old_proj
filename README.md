@@ -442,6 +442,15 @@ tools and MCP are disabled; it proposes JSON bridge actions. OpenCode's project
 permissions disable native tools. Reasoning effort is forwarded to Codex,
 Claude Code, and Ollama; OpenCode uses its configured reasoning setting.
 
+Ollama receives native function-call instructions. An exact JSON action containing
+only `tool` and `args` is also accepted through the same executor and policy checks.
+Batches, extra markup, and malformed actions are rejected with corrective feedback.
+Three consecutive protocol errors stop the arm with `termination_reason=protocol_failure`;
+using every turn without verified completion reports `budget_exhausted`. Both return
+a nonzero agent status. Pair reports preserve observed test counts and mark these
+comparisons inconclusive, naming the execution failure. This does not establish a
+correctness benefit or regression from GateKeeper's policies.
+
 Useful options:
 
 - `--dry-run`: show the exact task/agent/order without test or model calls.
@@ -476,3 +485,77 @@ these historical Matplotlib versions. A pytest naming hook normalizes IntEnum
 parameter IDs to the dataset's Python 3.11-style names on older Python; parameter
 values and test bodies are unchanged. Cached system FreeType may differ from the
 reference renderer, which is another reason these host results are non-official.
+
+### Saved agent logs
+
+New check runs automatically save separate agent logs for A and B. No extra flag
+or `tee` command is needed. The script prints each `Agent log:` path before
+starting that arm's agent. Files are appended after every response and tool action,
+so logs remain available even if the arm fails or is interrupted.
+
+Sample logs:
+
+```text
+<run>/sample/logs/without_gatekeeper/
+<run>/sample/logs/with_gatekeeper/
+```
+
+Matplotlib logs:
+
+```text
+<run>/matplotlib/results/<instance_id>/without_gatekeeper/
+<run>/matplotlib/results/<instance_id>/with_gatekeeper/
+```
+
+Each directory contains:
+
+- `agent.log`: timestamped requests, responses, full tool observations, gate
+  events, errors, independent verification output, and the final arm verdict.
+- `agent.events.jsonl`: the same events as structured JSON, one event per line.
+- `agent.stdout.log`: CLI output, or Ollama assistant content/tool calls and usage.
+- `agent.stderr.log`: CLI diagnostics and provider errors.
+- `agent.prompt.txt`: the initial task prompt, including delivered graph context.
+
+API headers and environment variables are not dumped. Ollama's separate thinking
+field is not recorded. A request-start event appears while the provider is busy;
+response text arrives when that request completes, rather than token by token.
+The arm JSON/results also include an `agent_logs` mapping to these files.
+Existing runs keep their original logging behavior; start a new run to get the
+new files.
+
+To watch a new sample run from another terminal, replace the directory below
+with the `REPORTS:` directory printed by the script:
+
+```bash
+RUN="traces/YOUR_RUN_DIRECTORY"
+tail -f "$RUN/sample/logs/without_gatekeeper/agent.log"
+```
+
+### Failure-focused context retrieval
+
+Managed runs build the retrieval query from the issue, failing selectors,
+exception, assertions and traceback frames. Tool descriptions, policy text and
+interaction history remain in the agent prompt but are excluded from that query.
+Retrieval weights identifiers by rarity, prioritizes exact failing locations,
+penalizes unrelated tests, and supplies at most eight entities with line-numbered
+source excerpts. Traversal is bounded to two hops; module containment no longer
+expands a selected file into hundreds of unrelated functions. Long docstrings do
+not crowd out executable source in excerpts.
+
+Ambiguous calls in failing tests and same-class `self`/`super` calls can supply
+explicitly labeled source-call candidates. These are ranking hints, not verified
+runtime calls, and do not modify the stored structural graph. Context metrics
+include selected entities, source excerpt coverage, ranked candidates and retrieval
+time. The existing configurable budget still bounds UTF-8 bytes conservatively.
+
+Both comparison arms have the same additional read tools: `read_symbol` accepts a
+qualified function/class name, and `read_file` accepts optional `start_line` and
+`end_line`. Each read remains capped at 200 lines; long symbols report their
+range so the agent can continue. This allows inspection of deep methods in large
+files without weakening the baseline's tools or changing edit policies.
+
+The local [retrieval replay report](traces/retrieval-improvement-20261107/report.md)
+shows localization on the two diagnosed Matplotlib cases using pristine source
+and no previous agent reasoning. It is not evidence of a new model accuracy win.
+Use `scripts/check_harness.py` for a subsequent matched live comparison after
+selecting the desired agent/model.

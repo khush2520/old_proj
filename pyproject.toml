@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "gatekeeper-harness"
 version = "0.1.0"
@@ -5,10 +9,18 @@ description = "A reasoning harness that attributes system failures to the assump
 requires-python = ">=3.10"
 dependencies = ["pytest>=7"]
 
+[project.optional-dependencies]
+swebench-lite = ["duckdb>=1.2"]
+
 [project.scripts]
 gk = "harness.run:main"
 gatekeeper = "harness.benchmark:main"
 gk-task-benchmark = "harness.task_benchmark:main"
+gk-swebench-lite = "harness.swebench_lite:main"
+gk-check = "harness.check:main"
+
+[tool.setuptools.packages.find]
+include = ["harness*"]
 
 [tool.pytest.ini_options]
 testpaths = ["demoapp/tests", "harness/tests"]

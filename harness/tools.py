@@ -28,6 +28,8 @@ class Runtime:
     context_budget: int = 8000
     test_runner: Callable[[str | None, bool], tuple[int, str]] | None = None
     current_turn: int | None = None
+    context_query: str | None = None
+    agent_log: object = None
 
     def __post_init__(self):
         self.memory_mode = self.memory_mode or os.environ.get("GATEKEEPER_MEMORY", "off")
@@ -45,6 +47,7 @@ class Runtime:
         if self.memory is None:
             return ""
         from .context import retrieve
+        task = self.context_query if self.context_query is not None else task
         self.memory.sync()
         self.memory.event("task", text=task)
         text, metrics = retrieve(self.memory, task, self.context_budget,
@@ -76,18 +79,53 @@ class Runtime:
 
 
 def _safe(ws: str, rel: str) -> str:
+    if not isinstance(rel, str) or not rel:
+        raise ValueError("path must be a nonempty filename string")
+    if any(char in rel for char in ("\n", "\r", "\x00")):
+        raise ValueError(
+            "path must contain only a single-line filename, not file contents. "
+            'For write_file, use separate fields: {"path":"shop/catalog.py","content":"<code>"}'
+        )
     path = os.path.abspath(os.path.join(ws, rel))
     if not path.startswith(os.path.abspath(ws) + os.sep):
         raise Blocked(f"path escapes the workspace: {rel}")
     return path
 
 
-def _read(path: str) -> str:
+def _read(path: str, start_line=1, end_line=None) -> str:
+    if type(start_line) is not int or start_line < 1:
+        raise ValueError("start_line must be a positive integer")
+    if end_line is not None and (type(end_line) is not int or end_line < start_line):
+        raise ValueError("end_line must be an integer at or after start_line")
     lines = open(path, encoding="utf-8").read().splitlines()
-    out = [f"{i + 1:4d}  {line}" for i, line in enumerate(lines[:MAX_READ_LINES])]
-    if len(lines) > MAX_READ_LINES:
-        out.append(f"... ({len(lines) - MAX_READ_LINES} more lines)")
-    return "\n".join(out)
+    stop = min(end_line or len(lines), start_line - 1 + MAX_READ_LINES, len(lines))
+    out = [f"{i + 1:4d}  {lines[i]}" for i in range(start_line - 1, stop)]
+    if stop < min(end_line or len(lines), len(lines)):
+        out.append(f"... (continue with start_line={stop + 1})")
+    return "\n".join(out) or "no lines in this range"
+
+
+def _read_symbol(ws, rel, name):
+    path = _safe(ws, rel)
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    definitions = []
+    def visit(node, prefix=""):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                qual = prefix + child.name
+                definitions.append((qual, child))
+                visit(child, qual + ".")
+            else:
+                visit(child, prefix)
+    visit(tree)
+    matches = [(q,n) for q,n in definitions if q == name]
+    if not matches:
+        matches = [(q,n) for q,n in definitions if q.endswith("."+name)]
+    if len(matches) != 1:
+        raise ValueError("symbol not found or ambiguous; use the full qualified name")
+    qual, node = matches[0]
+    start = min([node.lineno] + [d.lineno for d in node.decorator_list])
+    return f"{rel}::{qual} (lines {start}-{node.end_lineno})\n" + _read(path, start, node.end_lineno)
 
 
 def _search(ws: str, pattern: str) -> str:
@@ -181,12 +219,30 @@ def _replace_function(ws: str, rel: str, name: str, source: str) -> str:
 
 def execute(action: dict, rt: Runtime) -> tuple[bool, str]:
     """Returns (ok, observation_text). A gate rejection is (False, reason)."""
+    if not isinstance(action, dict):
+        return False, "invalid tool call: expected a JSON object"
     name = action.get("tool") or action.get("name") or ""
     args = action.get("args") or action.get("arguments") or {}
+    if not isinstance(args, dict):
+        return False, "invalid tool arguments: expected a JSON object"
 
     try:
-        if name == "read_file":
-            return True, _read(_safe(rt.ws, args["path"]))
+        if name in ("read_file", "read_symbol", "write_file", "edit_file", "replace_function"):
+            _safe(rt.ws, args.get("path"))
+            for field in ("name", "source", "content", "old", "new"):
+                if field in args and not isinstance(args[field], str):
+                    return False, f"invalid tool arguments: {field} must be a string"
+        if name == "write_file" and "content" not in args:
+            return False, 'write_file requires a separate content field: {"path":"<file>","content":"<code>"}'
+        if name == "edit_file" and "new" not in args:
+            return False, "edit_file requires a new field (use an empty string to delete text)"
+        if name in ("read_file", "read_symbol"):
+            try:
+                if name == "read_symbol":
+                    return True, _read_symbol(rt.ws, args["path"], args.get("name", ""))
+                return True, _read(_safe(rt.ws, args["path"]), args.get("start_line", 1), args.get("end_line"))
+            except (ValueError, SyntaxError) as exc:
+                return False, str(exc)
 
         if name == "search":
             return True, _search(rt.ws, args.get("pattern", ""))
@@ -275,11 +331,16 @@ def execute(action: dict, rt: Runtime) -> tuple[bool, str]:
             "expected a file, got a directory: "
             f"{args.get('path') or exc.filename or ''}"
         )
+    except (ValueError, TypeError, KeyError) as exc:
+        return False, f"invalid tool arguments: {exc}"
+    except OSError as exc:
+        return False, f"file operation failed: {exc.strerror or str(exc)}. Check the path and tool arguments."
 
 
 TOOL_DOC = """Available tools (reply with ONE JSON object per turn):
 
-  {"tool":"read_file","args":{"path":"<relative path>"}}
+  {"tool":"read_file","args":{"path":"<relative path>","start_line":1,"end_line":200}}
+  {"tool":"read_symbol","args":{"path":"<file>","name":"<function or Class.method>"}}
   {"tool":"search","args":{"pattern":"<regex>"}}
   {"tool":"replace_function","args":{"path":"<file>","name":"<func or Class.method>","source":"<full def ... including the def line>"}}
   {"tool":"edit_file","args":{"path":"<path>","old":"<exact text>","new":"<replacement>"}}

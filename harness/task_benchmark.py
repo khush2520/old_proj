@@ -23,6 +23,7 @@ from .benchmark import (
     _run_opencode,
 )
 from . import failure as failure_mod
+from .context import task_query
 from .gate import Gate
 from .graph import build
 from .llm import _extract_json
@@ -90,7 +91,7 @@ def _task_prompt(task: str, failure: dict, workspace: str,
         "Run the task acceptance test and the repository suite before finishing.",
         "Call finish_subtask only after implementing the task and checking the tests.",
         "",
-        'Tools: read_file {"path":"..."}; search {"pattern":"..."}; '
+        'Tools: read_file {"path":"...","start_line":1,"end_line":200}; read_symbol {"path":"...","name":"Class.method"}; search {"pattern":"..."}; '
         'write_file {"path":"new.py","content":"..."}; '
         'edit_file {"path":"...","old":"...","new":"..."}; '
         'replace_function {"path":"...","name":"...","source":"complete def"}; '
@@ -128,6 +129,7 @@ def _run_task_agent(workspace: str, model: str | None, task: str, failure: dict,
         gate=gate,
         state="BUILD",
         declared=[],
+        context_query=task_query(task, failure),
     )
     prompt = _task_prompt(task, failure, workspace, evidence)
 
@@ -169,6 +171,7 @@ def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
                runtime: Runtime, max_turns: int,
                reasoning_effort: str | None = None, *, _agent: str = "codex") -> dict:
     prompt += runtime.context(prompt)
+    runtime.emit("agent_prompt", agent=_agent, prompt=prompt)
     started = time.monotonic()
     history = []
     raw_outputs = []
@@ -211,6 +214,7 @@ def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
                 command.extend(["-c", f'model_reasoning_effort="{reasoning_effort}"'])
         command.append(input_message)
 
+        runtime.emit("agent_request", agent=_agent, model=model, turn=turn)
         try:
             proc = subprocess.run(
                 command,
@@ -225,11 +229,15 @@ def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
             if isinstance(stderr, bytes):
                 stderr = stderr.decode(errors="replace")
             stderr_outputs.append(stderr)
+            runtime.emit("agent_error", agent=_agent, turn=turn, error="request timed out",
+                         stdout=exc.stdout, stderr=stderr)
             timed_out = True
             returncode = None
             break
 
         stdout, stderr = proc.stdout, proc.stderr
+        runtime.emit("agent_response", agent=_agent, turn=turn,
+                     returncode=proc.returncode, stdout=stdout, stderr=stderr)
         raw_outputs.append(stdout)
         stderr_outputs.append(stderr)
         returncode = proc.returncode
@@ -255,6 +263,8 @@ def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
                 if envelope.get("is_error"):
                     returncode = 1
                     stderr_outputs.append(str(envelope.get("result", "Claude Code failed")))
+                    runtime.emit("agent_error", agent=_agent, turn=turn,
+                                 error=stderr_outputs[-1], stderr=stderr_outputs[-1])
                     break
                 response_text = envelope.get("result", "")
             except (ValueError, AttributeError):
@@ -269,14 +279,16 @@ def _run_codex(workspace: str, model: str | None, prompt: str, timeout: int,
             action = _normalize_action(response)
         except (ValueError, json.JSONDecodeError) as exc:
             observation = f"Invalid tool action: {exc}. Reply with one valid JSON tool call."
+            runtime.emit("agent_feedback", turn=turn, observation=observation)
             observations.append({"turn": turn, "ok": False, "observation": observation})
             history.append({"observation": observation})
             continue
 
         runtime.current_turn = turn
+        runtime.emit("tool_request", turn=turn, action=action)
         ok, observation = execute(action, runtime)
         tool_calls += 1
-        runtime.emit("tool_call", turn=turn, action=action, ok=ok, observation=observation[:3000])
+        runtime.emit("tool_call", turn=turn, action=action, ok=ok, observation=observation)
         observations.append({"turn": turn, "action": action, "ok": ok,
                              "observation": observation})
         history.append({"action": action, "observation": observation})
@@ -317,10 +329,23 @@ def _run_claude(workspace, model, prompt, timeout, runtime, max_turns, reasoning
 
 
 def run_agent(agent, workspace, model, prompt, timeout, runtime, max_turns, reasoning_effort=None):
-    if agent == "opencode":
-        return _run_opencode(workspace, model, prompt, timeout, runtime, max_turns)
-    runners = {"codex": _run_codex, "claude": _run_claude, "ollama": _run_ollama}
-    return runners[agent](workspace, model, prompt, timeout, runtime, max_turns, reasoning_effort)
+    runtime.emit("agent_start", agent=agent, model=model, workspace=workspace,
+                 reasoning_effort=reasoning_effort, max_turns=max_turns)
+    try:
+        if agent == "opencode":
+            result = _run_opencode(workspace, model, prompt, timeout, runtime, max_turns)
+        else:
+            runners = {"codex": _run_codex, "claude": _run_claude, "ollama": _run_ollama}
+            result = runners[agent](workspace, model, prompt, timeout, runtime, max_turns, reasoning_effort)
+    except BaseException as exc:
+        runtime.emit("agent_error", agent=agent, error=str(exc), stderr=str(exc),
+                     error_type=type(exc).__name__)
+        raise
+    runtime.emit("agent_end", agent=agent, **{key: result.get(key) for key in (
+        "returncode", "timed_out", "tool_calls", "input_tokens", "output_tokens", "duration_seconds", "termination_reason", "protocol_errors")})
+    if runtime.agent_log:
+        result["agent_logs"] = runtime.agent_log.paths
+    return result
 
 
 def _ollama_tools(memory=False) -> list[dict]:
@@ -330,8 +355,14 @@ def _ollama_tools(memory=False) -> list[dict]:
     tools = [
         {"type": "function", "function": {
             "name": "read_file", "description": "Read a repository file.",
-            "parameters": {"type": "object", "properties": string_properties("path"),
-                           "required": ["path"]},
+            "parameters": {"type": "object", "properties": {
+                **string_properties("path"), "start_line": {"type": "integer", "minimum": 1},
+                "end_line": {"type": "integer", "minimum": 1}}, "required": ["path"]},
+        }},
+        {"type": "function", "function": {
+            "name": "read_symbol", "description": "Read a Python function or class by qualified name.",
+            "parameters": {"type": "object", "properties": string_properties("path", "name"),
+                           "required": ["path", "name"]},
         }},
         {"type": "function", "function": {
             "name": "search", "description": "Search repository source files.",
@@ -392,6 +423,34 @@ def _ollama_tools(memory=False) -> list[dict]:
 
 
 
+def _ollama_action(message: dict, allowed: set[str]) -> tuple[dict, dict]:
+    """Normalize one native call or an exact JSON fallback; never repair markup."""
+    calls = message.get("tool_calls") or []
+    if calls:
+        if not isinstance(calls, list) or len(calls) != 1:
+            raise ValueError("Return exactly one native tool call; batches are not executed.")
+        function = calls[0].get("function") or {}
+        args = function.get("arguments", {})
+        if isinstance(args, str):
+            args = json.loads(args)
+        action = {"tool": function.get("name"), "args": args}
+    else:
+        try:
+            action = json.loads(message.get("content") or "")
+        except (ValueError, TypeError) as exc:
+            raise ValueError("No native tool call or exact JSON action found. Use one native "
+                             "function call; omit prose, code fences, and markup.") from exc
+        if not isinstance(action, dict) or set(action) != {"tool", "args"}:
+            raise ValueError('JSON fallback must contain exactly "tool" and "args".')
+    if not isinstance(action["tool"], str) or action["tool"] not in allowed:
+        raise ValueError("Unknown tool. Choose a function from the supplied tool schema.")
+    if not isinstance(action["args"], dict):
+        raise ValueError("Tool arguments must be a JSON object.")
+    normalized = {"role": "assistant", "content": "", "tool_calls": [{
+        "function": {"name": action["tool"], "arguments": action["args"]}}]}
+    return action, normalized
+
+
 def _run_ollama(workspace: str, model: str, prompt: str, timeout: int,
                 runtime: Runtime, max_turns: int,
                 reasoning_effort: str) -> dict:
@@ -407,7 +466,14 @@ def _run_ollama(workspace: str, model: str, prompt: str, timeout: int,
         if urllib.parse.urlparse(host).scheme != "https":
             raise ValueError("Direct Ollama Cloud access requires HTTPS")
         headers["Authorization"] = "Bearer " + api_key
+    prompt = prompt.replace(
+        "Implement this task in the current repository using ONLY the JSON tools below.",
+        "Implement this task using ONLY the native function tools supplied with this request.")
+    prompt = prompt.replace(
+        'Return exactly one JSON object per turn: {"tool":"...","args":{...}}.',
+        "Invoke exactly one native function per turn. Do not print a JSON action as text.")
     prompt += runtime.context(prompt)
+    runtime.emit("agent_prompt", agent="ollama", prompt=prompt)
     started = time.monotonic()
     messages = [
         {
@@ -427,6 +493,9 @@ def _run_ollama(workspace: str, model: str, prompt: str, timeout: int,
     tool_calls = input_tokens = output_tokens = 0
     timed_out = False
     returncode = 0
+    termination_reason = "budget_exhausted"
+    consecutive_protocol_errors = 0
+    protocol_errors = 0
 
     for turn in range(max_turns):
         body = {
@@ -442,72 +511,76 @@ def _run_ollama(workspace: str, model: str, prompt: str, timeout: int,
             headers=headers,
             method="POST",
         )
+        runtime.emit("agent_request", agent="ollama", model=model, turn=turn)
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 result = json.load(response)
         except (socket.timeout, TimeoutError) as exc:
             stderr_outputs.append(f"Ollama request timed out: {exc}")
+            runtime.emit("agent_error", agent="ollama", turn=turn,
+                         error=stderr_outputs[-1], stderr=stderr_outputs[-1])
+            termination_reason = "timeout"
             timed_out = True
             returncode = None
             break
         except urllib.error.URLError as exc:
             stderr_outputs.append(f"Ollama API request failed: {exc}")
+            runtime.emit("agent_error", agent="ollama", turn=turn,
+                         error=stderr_outputs[-1], stderr=stderr_outputs[-1])
+            termination_reason = "provider_error"
             returncode = 1
             break
         except json.JSONDecodeError as exc:
             stderr_outputs.append(f"Ollama API returned invalid JSON: {exc}")
+            runtime.emit("agent_error", agent="ollama", turn=turn,
+                         error=stderr_outputs[-1], stderr=stderr_outputs[-1])
+            termination_reason = "provider_error"
             returncode = 1
             break
 
         input_tokens += result.get("prompt_eval_count", 0)
         output_tokens += result.get("eval_count", 0)
         message = result.get("message") or {}
-        calls = message.get("tool_calls") or []
-        if not calls:
-            detail = (message.get("content") or "").strip()
-            observations.append({
-                "turn": turn,
-                "ok": False,
-                "observation": "Invalid tool action: model returned no tool call. "
-                               "Reply with one valid tool call.",
-            })
-            messages.extend([
-                {"role": "assistant", "content": detail},
-                {"role": "user",
-                 "content": "You must call exactly one provided tool; do not answer in prose."},
-            ])
-            continue
-        if len(calls) != 1:
-            observation = (
-                f"Invalid tool action: model returned {len(calls)} calls; "
-                "return exactly one tool call."
-            )
+        runtime.emit("agent_response", agent="ollama", turn=turn, response={
+            "model": result.get("model", model),
+            "message": {key: message.get(key) for key in ("role", "content", "tool_calls")},
+            "input_tokens": result.get("prompt_eval_count", 0),
+            "output_tokens": result.get("eval_count", 0),
+            "done_reason": result.get("done_reason"),
+        })
+        try:
+            action, message = _ollama_action(message, {
+                item["function"]["name"] for item in tools})
+        except (ValueError, TypeError, AttributeError) as exc:
+            protocol_errors += 1
+            consecutive_protocol_errors += 1
+            observation = f"Invalid tool action: {exc}"
+            runtime.emit("agent_feedback", turn=turn, observation=observation)
             observations.append({"turn": turn, "ok": False, "observation": observation})
-            messages.extend([
-                {"role": "assistant", "content": message.get("content", "")},
-                {"role": "user", "content": observation},
-            ])
+            if consecutive_protocol_errors >= 3:
+                termination_reason = "protocol_failure"
+                returncode = 1
+                stderr_outputs.append("Stopped after 3 consecutive protocol errors: " + observation)
+                runtime.emit("agent_error", agent="ollama", turn=turn,
+                             error=stderr_outputs[-1], stderr=stderr_outputs[-1])
+                break
+            # Do not retain unexecuted native calls or malformed assistant text.
+            messages.append({"role": "user", "content": observation +
+                " Example: invoke read_file with arguments {\"path\":\"shop/pricing.py\"}. "
+                "Use a native function call; do not emit multiple calls or markup."})
             continue
-
-        call = calls[0]
-        function = call.get("function") or {}
-        name = function.get("name", "")
-        args = function.get("arguments") or {}
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except json.JSONDecodeError:
-                args = {}
-        action = {"tool": name, "args": args}
+        consecutive_protocol_errors = 0
+        name = action["tool"]
         runtime.current_turn = turn
+        runtime.emit("tool_request", turn=turn, action=action)
         ok, observation = execute(action, runtime)
         tool_calls += 1
-        runtime.emit("tool_call", turn=turn, action=action, ok=ok, observation=observation[:3000])
+        runtime.emit("tool_call", turn=turn, action=action, ok=ok, observation=observation)
         observations.append({"turn": turn, "action": action,
                              "ok": ok, "observation": observation})
         messages.append(message)
 
-        if name == "finish_subtask":
+        if name == "finish_subtask" and ok:
             if runtime.test_runner:
                 verify_rc, verify_output = runtime.test_runner(
                     None, fail_fast=True
@@ -517,6 +590,7 @@ def _run_ollama(workspace: str, model: str, prompt: str, timeout: int,
                     workspace, fail_fast=True
                 )
             if verify_rc == 0:
+                termination_reason = "completed"
                 break
             current_failure = failure_mod.parse(verify_output, workspace)
             observation = (
@@ -531,7 +605,14 @@ def _run_ollama(workspace: str, model: str, prompt: str, timeout: int,
             "content": observation,
         })
 
+    if termination_reason == "budget_exhausted":
+        returncode = 1
+        stderr_outputs.append(f"Agent exhausted its {max_turns}-turn budget without verified completion.")
+        runtime.emit("agent_error", agent="ollama", error=stderr_outputs[-1],
+                     stderr=stderr_outputs[-1])
     return {
+        "termination_reason": termination_reason,
+        "protocol_errors": protocol_errors,
         "returncode": returncode,
         "timed_out": timed_out,
         "duration_seconds": round(time.monotonic() - started, 2),

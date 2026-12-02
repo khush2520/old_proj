@@ -11,3 +11,4 @@ __pycache__/
 .gatekeeper/
 data/
 swebench-lite-host-fixed
+traces/

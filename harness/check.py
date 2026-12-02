@@ -14,6 +14,8 @@ import uuid
 from . import failure
 from .benchmark import _protected_snapshot
 from .evaluation import compare_pair, pytest_counts
+from .context import task_query
+from .agent_log import AgentLog
 from .gate import Gate
 from .task_benchmark import _prepare_workspace, _task_prompt, run_agent
 from .tools import Runtime
@@ -64,11 +66,17 @@ def sample_pair(args, outdir):
         rt = Runtime(str(workspace), Gate(protect_tests=gated, enforce_claims=gated,
                      strict_edits=gated, allow_open_claims=True), state='BUILD',
                      memory_mode=args.memory if gated else 'off',
+                     context_query=task_query(task, failure.parse(baseline_output, str(workspace)), [selector]),
                      test_runner=lambda selected, fail_fast: failure.run_pytest(
                          str(workspace), selected, fail_fast=fail_fast))
-        rt.log = lambda kind, **event: print(
-            f"  turn {event.get('turn', 0) + 1}: {event['action'].get('tool')} {'ok' if event['ok'] else 'rejected/error'}",
-            flush=True) if kind == 'tool_call' else None
+        agent_log = AgentLog(outdir / 'sample' / 'logs' / arm)
+        rt.agent_log = agent_log
+        def on_event(kind, **event):
+            agent_log(kind, **event)
+            if kind == 'tool_call':
+                print(f"  turn {event.get('turn', 0) + 1}: {event['action'].get('tool')} {'ok' if event['ok'] else 'rejected/error'}", flush=True)
+        rt.log = on_event
+        print(f"  Agent log: {agent_log.paths['text']}", flush=True)
         try:
             prompt = _task_prompt(task, failure.parse(baseline_output, str(workspace)), str(workspace),
                                   'Declare a claim before editing; tests are protected; use symbol edits.' if gated else None)
@@ -76,8 +84,12 @@ def sample_pair(args, outdir):
                               rt, args.max_turns, args.reasoning_effort)
             tests = []
             f2p_rc, f2p_output = failure.run_pytest(str(workspace), selector, test_results=tests)
+            agent_log('verification', scope='acceptance', passed=f2p_rc == 0,
+                      returncode=f2p_rc, output=f2p_output)
             final_suite = []
             suite_rc, suite_output = failure.run_pytest(str(workspace), test_results=final_suite)
+            agent_log('verification', scope='full_suite', passed=suite_rc == 0,
+                      returncode=suite_rc, output=suite_output)
             protected_ok = before == _protected_snapshot(str(workspace))
             rt.verification(suite_rc == 0, test_results=final_suite, source='independent_final_suite',
                             protected_files_changed=not protected_ok, output=suite_output[-4000:])
@@ -96,7 +108,11 @@ def sample_pair(args, outdir):
                 reasoning=rt.memory.records() if rt.memory else [], workspace=str(workspace))
             result['conditions'][arm] = model
             swe._save_json(outdir / 'sample' / f'{arm}.json', model)
+            agent_log('arm_end', status=model['status'], protected_tests_unchanged=protected_ok)
             print(f"  {model['status']}: {model['tests']['fail_to_pass']['counts']}", flush=True)
+        except BaseException as exc:
+            agent_log('arm_error', error=str(exc), error_type=type(exc).__name__)
+            raise
         finally:
             if rt.memory:
                 rt.memory.close()
